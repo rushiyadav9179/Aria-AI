@@ -1,0 +1,1 @@
+{"name":"aria-phase-zero","private":true,"scripts":{"start":"node --env-file=../.env server.js","test":"node --test test.js","probe":"node --env-file=../.env probe.js"},"dependencies":{"express":"^5.3.0","ws":"^8.23.4"}}
