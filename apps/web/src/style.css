@@ -1,0 +1,13 @@
+@import 'tailwindcss';
+body {
+  background: #f6f5f1;
+  color: #182e2b;
+  font-family: 'Segoe UI', system-ui, sans-serif;
+}
+button {
+  cursor: pointer;
+}
+button:focus-visible {
+  outline: 3px solid #087565;
+  outline-offset: 4px;
+}
