@@ -13,10 +13,10 @@ it('shows navigation and connection progress without fake calls', () => {
   )
   render(<App />)
   expect(screen.getByRole('status').textContent).toContain('Checking')
-  expect(screen.getByRole('heading').textContent).toBe('Voice Agent')
+  expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Voice Agent')
   for (const name of ['Call History', 'Analytics']) {
     fireEvent.click(screen.getByRole('button', { name }))
-    expect(screen.getByRole('heading').textContent).toBe(name)
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(name)
   }
   expect(screen.queryByRole('button', { name: /start call/i })).toBeNull()
 })

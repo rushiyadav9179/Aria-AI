@@ -1,3 +1,4 @@
+import { attachVoice } from './voice/relay.js'
 import { createApp } from './app.js'
 import { loadConfig } from './env.js'
 
@@ -5,11 +6,13 @@ const config = loadConfig()
 const server = createApp(config).listen(config.PORT, '127.0.0.1', () => {
   console.info('Aria API on http://127.0.0.1:' + config.PORT)
 })
+const closeVoice = attachVoice(server, config)
 server.on('error', (error: NodeJS.ErrnoException) => {
   console.error('API failed to start', error.code)
   process.exitCode = 1
 })
 function shutdown() {
+  closeVoice()
   const timeout = setTimeout(() => server.closeAllConnections(), 5000)
   timeout.unref()
   server.close((err) => {

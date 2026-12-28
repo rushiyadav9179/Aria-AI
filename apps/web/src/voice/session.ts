@@ -1,0 +1,311 @@
+import {
+  eventSchema,
+  voicePath,
+  type CallStatus,
+  type Control,
+  type Metrics,
+  type VoiceConnectionStatus,
+  type VoiceSettings,
+} from '@aria/shared'
+import { AudioEngine, type Frame } from './audio'
+import { Detector } from './detection'
+import { Transcript } from './transcript'
+
+export type Line = { speaker: 'customer' | 'aria'; text: string }
+export interface View {
+  connection: VoiceConnectionStatus
+  call: CallStatus
+  preview: boolean
+  muted: boolean
+  seconds: number
+  lines: Line[]
+  events: string[]
+  metrics: Metrics
+  samples: number[]
+  clips: number
+  rates: string
+  queued: number
+  error?: string
+}
+export function initial(): View {
+  return {
+    connection: 'disconnected',
+    call: 'idle',
+    preview: false,
+    muted: false,
+    seconds: 0,
+    lines: [],
+    events: [],
+    metrics: { provider: null, firstText: null, buffer: null, total: null, gaps: 0, backlog: 0 },
+    samples: [],
+    clips: 0,
+    rates: '–',
+    queued: 0,
+  }
+}
+const micErrors: Record<string, string> = {
+  NotAllowedError:
+    'Microphone permission denied. Allow microphone access in your browser and Windows settings.',
+  NotFoundError: 'No microphone found. Connect a microphone and try again.',
+  NotReadableError: 'Microphone unavailable. Close other apps using it and try again.',
+}
+
+export class VoiceSession {
+  private socket?: WebSocket
+  private audio = new AudioEngine(
+    (data, end) => this.frame(data, end),
+    (at, queued) => this.playback(at, queued),
+    (error) => this.close(error),
+  )
+  private detector = new Detector()
+  private view = initial()
+  private timer?: number
+  private deadline?: number
+  private closed = false
+  private sent = 0
+  private pending = false
+  private complete = false
+  private drop = false
+  private arrival?: number
+  private onset?: number
+  private earlyText?: number
+  private endAt?: number
+  private rows: Partial<Record<Line['speaker'], { words: Transcript; index: number }>> = {}
+  constructor(
+    private api: string,
+    private settings: VoiceSettings,
+    private update: (view: View) => void,
+    private meter: (db: number) => void,
+  ) {}
+  private publish() {
+    if (!this.closed) this.update({ ...this.view, metrics: { ...this.view.metrics } })
+  }
+  private log(message: string) {
+    this.view.events = [...this.view.events.slice(-49), message]
+  }
+  async start(preview: boolean) {
+    this.view.preview = preview
+    this.view.connection = 'connecting'
+    this.publish()
+    try {
+      this.audio.setSpeed(this.settings.speed)
+      const rates = await this.audio.start(preview)
+      if (this.closed) return
+      if (rates) this.view.rates = (rates.track ?? '?') + ' → ' + rates.context + ' → 16000 Hz'
+      const url = new URL(voicePath, this.api)
+      url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+      const ws = (this.socket = new WebSocket(url))
+      ws.binaryType = 'arraybuffer'
+      this.deadline = window.setTimeout(
+        () => this.close('Connection timed out. Check the voice server.'),
+        21000,
+      )
+      ws.onopen = () =>
+        this.send({ type: 'start', voice: this.settings.voice, tone: this.settings.tone, preview })
+      ws.onmessage = ({ data }) => this.receive(data)
+      ws.onerror = () =>
+        this.close('Could not reach the voice server. Check the API, origin and session limit.')
+      ws.onclose = () => this.close('Voice connection closed. Start a new session.')
+    } catch (e) {
+      this.close(
+        e instanceof DOMException
+          ? (micErrors[e.name] ??
+              'Audio access failed. Check your microphone and browser permissions.')
+          : e instanceof Error
+            ? e.message
+            : 'Unable to initialize audio.',
+      )
+    }
+  }
+  private send(message: Control) {
+    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(message))
+  }
+  change(settings: VoiceSettings) {
+    if (settings.speed !== this.settings.speed) this.audio.setSpeed(settings.speed)
+    if (
+      settings.tone !== this.settings.tone &&
+      this.view.connection === 'connected' &&
+      !this.view.preview
+    )
+      this.send({ type: 'tone', tone: settings.tone })
+    this.settings = settings
+  }
+  mute() {
+    this.view.muted = !this.view.muted
+    this.audio.mute(this.view.muted)
+    this.meter(-100)
+    this.publish()
+  }
+  private clear() {
+    this.audio.clear()
+    this.pending = false
+    this.arrival = undefined
+  }
+  private frame(data: Frame, end: number) {
+    const ws = this.socket,
+      v = this.view
+    if (this.closed || !ws || v.connection !== 'connected' || ws.readyState !== WebSocket.OPEN)
+      return
+    v.metrics.backlog = Math.max(v.metrics.backlog, ws.bufferedAmount)
+    if (ws.bufferedAmount > 16000) return this.close('Microphone upload stalled. Please reconnect.')
+    if (v.muted) new Uint8Array(data.pcm).fill(0)
+    ws.send(data.pcm)
+    const detected = this.detector.sample(data, end, ++this.sent)
+    if (this.sent % 5 === 0) this.meter(detected.db)
+    v.metrics.gaps = this.detector.gaps
+    v.clips = this.detector.clips
+    if (detected.onset != null) {
+      if (this.onset == null) {
+        this.onset = detected.onset
+        // A transcript can arrive during the three-frame onset confirmation window.
+        v.metrics.firstText =
+          this.earlyText != null && this.earlyText >= detected.onset
+            ? this.earlyText - detected.onset
+            : null
+        this.earlyText = undefined
+        v.metrics.provider = v.metrics.buffer = null
+      }
+      this.endAt = undefined
+      if (this.pending) {
+        this.clear()
+        this.drop = !this.complete
+        this.log('Local speech cleared playback')
+      }
+      v.call = 'listening'
+      this.publish()
+    }
+    if (detected.endpoint != null) {
+      this.endAt = detected.endpoint
+      this.send({ type: 'endpoint', frame: detected.frame })
+      if (!this.pending) v.call = 'thinking'
+      this.publish()
+    }
+  }
+  private receive(data: string | ArrayBuffer) {
+    if (this.closed) return
+    const v = this.view,
+      now = performance.now()
+    if (data instanceof ArrayBuffer) {
+      if (this.drop) return
+      if (data.byteLength % 2 !== 0) return this.close('Invalid playback frame.')
+      if (this.complete) {
+        this.clear()
+        this.complete = false
+      }
+      this.arrival ??= now
+      this.pending = true
+      this.audio.push(data)
+      return
+    }
+    let json: unknown
+    try {
+      json = JSON.parse(data)
+    } catch {
+      return this.close('Malformed server message.')
+    }
+    const result = eventSchema.safeParse(json)
+    if (!result.success) return this.close('Unexpected voice server message.')
+    const event = result.data
+    switch (event.type) {
+      case 'status': {
+        v.connection = event.connection
+        v.call = event.call
+        if (event.connection === 'disconnected') return this.close()
+        if (event.connection === 'connected') {
+          clearTimeout(this.deadline)
+          const since = performance.now()
+          this.timer = window.setInterval(() => {
+            v.seconds = Math.floor((performance.now() - since) / 1000)
+            this.publish()
+          }, 1000)
+          if (v.preview)
+            this.deadline = window.setTimeout(() => this.close('Voice preview timed out.'), 30000)
+        }
+        break
+      }
+      case 'first':
+        v.metrics.provider = event.provider
+        break
+      case 'transcript': {
+        const { speaker, text, partial } = event
+        if (this.onset != null && v.metrics.firstText === null)
+          v.metrics.firstText = now - this.onset
+        if (this.onset == null && speaker === 'customer') this.earlyText ??= now
+        const row = (this.rows[speaker] ??= { words: new Transcript(), index: v.lines.length })
+        const lines = v.lines.slice()
+        lines[row.index] = { speaker, text: row.words.add(text, partial) }
+        v.lines = lines
+        break
+      }
+      case 'interrupt':
+        this.clear()
+        this.drop = false
+        this.rows = {}
+        v.call = 'listening'
+        this.log('Provider interrupted playback')
+        break
+      case 'generated':
+        if (this.pending) this.audio.flush()
+        break
+      case 'done':
+        this.earlyText = undefined
+        this.rows = {}
+        this.drop = false
+        this.complete = true
+        if (this.pending) this.audio.flush()
+        else if (v.preview) return this.close('Preview returned no audio.')
+        else v.call = 'listening'
+        break
+      case 'tool':
+        this.log(event.name + (event.verified ? ' · verified' : ' · verification failed'))
+        break
+      case 'notice':
+        this.log(event.message)
+        break
+      case 'error':
+        return this.close(event.message)
+    }
+    this.publish()
+  }
+  private playback(at: number | null, queued: number) {
+    const v = this.view
+    if (this.closed || !this.pending) return
+    if (at === null) {
+      if (v.preview) return this.close()
+      this.pending = false
+      v.call = 'listening'
+    } else {
+      v.call = 'speaking'
+      v.queued = queued
+      v.metrics.buffer = this.arrival == null ? null : at - this.arrival
+      v.metrics.total = this.endAt == null ? null : at - this.endAt
+      if (v.metrics.total !== null) v.samples = [...v.samples, Math.round(v.metrics.total)]
+      else if (!v.preview) this.log('No speech endpoint for this reply')
+      this.onset = this.endAt = undefined
+    }
+    this.publish()
+  }
+  close(error?: string, notify = true) {
+    if (this.closed) return
+    this.closed = true
+    clearTimeout(this.deadline)
+    clearInterval(this.timer)
+    this.audio.close()
+    const ws = this.socket
+    if (ws) {
+      ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null
+      this.send({ type: 'end' })
+      ws.close()
+    }
+    if (notify) {
+      this.meter(-100)
+      this.update({
+        ...this.view,
+        connection: error ? 'error' : 'disconnected',
+        call: error ? 'failed' : 'ended',
+        muted: false,
+        error,
+      })
+    }
+  }
+}

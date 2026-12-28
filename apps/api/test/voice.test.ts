@@ -1,0 +1,189 @@
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { WebSocket } from 'ws'
+import { afterEach, expect, it, vi } from 'vitest'
+import { eventSchema, voicePath, type VoiceEvent } from '@aria/shared'
+import { attachVoice } from '../src/voice/relay.js'
+import {
+  liveConfig,
+  lookup,
+  providerError,
+  type ProviderEvent,
+  type OpenSession,
+} from '../src/voice/gemini.js'
+import { parseEnv } from '../src/env.js'
+
+const start = { type: 'start', preview: false, voice: 'Kore', tone: 'Friendly' } as const
+const sessions = () => ({ audio: vi.fn(), tone: vi.fn(), preview: vi.fn(), close: vi.fn() })
+const cleanup: Array<() => void> = []
+afterEach(() => {
+  for (const stop of cleanup.splice(0)) stop()
+})
+
+async function setup(env: NodeJS.ProcessEnv = {}, custom?: OpenSession) {
+  const server = createServer()
+  const config = parseEnv(env)
+  const calls: Array<
+    ReturnType<typeof sessions> & {
+      emit: (event: ProviderEvent) => void
+      fail: (error: unknown) => void
+    }
+  > = []
+  const stop = attachVoice(
+    server,
+    config,
+    custom ??
+      (async (_config, _start, emit, fail) => {
+        const call = { ...sessions(), emit, fail }
+        calls.push(call)
+        emit({ type: 'ready' })
+        return call
+      }),
+  )
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  cleanup.push(() => {
+    stop()
+    server.close()
+  })
+  const address = server.address()
+  if (!address || typeof address === 'string') throw Error()
+  const port = address.port
+  function client(origin = config.WEB_ORIGIN, autoPong = true) {
+    const ws = new WebSocket('ws://127.0.0.1:' + port + voicePath, { origin, autoPong })
+    const events: VoiceEvent[] = [],
+      audio: Buffer[] = []
+    ws.on('message', (data, binary) => {
+      if (binary) audio.push(data as Buffer)
+      else events.push(eventSchema.parse(JSON.parse(data.toString())))
+    })
+    cleanup.push(() => ws.terminate())
+    return { ws, events, audio }
+  }
+  async function connect(preview = false) {
+    const clientState = client()
+    await once(clientState.ws, 'open')
+    clientState.ws.send(JSON.stringify({ ...start, preview }))
+    await vi.waitFor(() =>
+      expect(clientState.events).toContainEqual(
+        expect.objectContaining({ connection: 'connected' }),
+      ),
+    )
+    return clientState
+  }
+  return { client, connect, calls, stop }
+}
+it('isolates callers, streams exact binary audio and handles endpoint, tone and provider interruption', async () => {
+  const { connect, calls } = await setup()
+  const a = await connect(),
+    b = await connect()
+  const pcm = Buffer.alloc(640, 7)
+  a.ws.send(pcm)
+  a.ws.send(JSON.stringify({ type: 'endpoint', frame: 1 }))
+  a.ws.send(JSON.stringify({ type: 'tone', tone: 'Formal' }))
+  await vi.waitFor(() => expect(calls[0]!.tone).toHaveBeenCalledWith('Formal'))
+  expect(calls[0]!.audio).toHaveBeenCalledWith(pcm)
+  expect(calls[1]!.audio).not.toHaveBeenCalled()
+  calls[0]!.emit(pcm)
+  calls[0]!.emit({ type: 'interrupt' })
+  await vi.waitFor(() => expect(a.events.at(-1)?.type).toBe('interrupt'))
+  expect(a.events).toContainEqual({ type: 'first', provider: expect.any(Number) })
+  expect(a.audio[0]).toEqual(pcm)
+  expect(b.audio).toHaveLength(0)
+  a.ws.send('{"type":"end"}')
+  await once(a.ws, 'close')
+  expect(calls[0]!.close).toHaveBeenCalledTimes(1)
+  expect(calls[1]!.close).not.toHaveBeenCalled()
+  b.ws.close()
+  await vi.waitFor(() => expect(calls[1]!.close).toHaveBeenCalledTimes(1))
+})
+it('rejects wrong origins and simultaneous connections above the cap', async () => {
+  const { client, connect } = await setup({ VOICE_MAX_CONNECTIONS: '1' })
+  expect(String((await once(client('https://wrong.invalid').ws, 'error'))[0])).toContain('403')
+  await connect()
+  expect(String((await once(client().ws, 'error'))[0])).toContain('503')
+})
+it.each(['{', '{"type":"tone","tone":"invalid"}', JSON.stringify(start), Buffer.alloc(638)])(
+  'rejects invalid controls and audio %#',
+  async (message) => {
+    const { connect, calls } = await setup()
+    const { ws, events } = await connect()
+    ws.send(message)
+    await once(ws, 'close')
+    expect(events.at(-1)?.type).toBe('error')
+    expect(calls[0]!.audio).not.toHaveBeenCalled()
+    expect(calls[0]!.close).toHaveBeenCalledOnce()
+  },
+)
+it('routes preview, maps failures and redacts raw provider details', async () => {
+  const { connect, calls } = await setup()
+  const { ws, events } = await connect(true)
+  expect(calls[0]!.preview).toHaveBeenCalledOnce()
+  calls[0]!.fail(Error('429 private detail'))
+  await once(ws, 'close')
+  expect(events.at(-1)).toMatchObject({ type: 'error', message: expect.stringContaining('quota') })
+  expect(JSON.stringify(events)).not.toContain('private detail')
+  expect(providerError(Error('private detail'))).not.toContain('private detail')
+})
+it('releases a late provider session after the browser disconnects', async () => {
+  const late = sessions()
+  let resolve!: (s: typeof late) => void
+  const open = vi.fn(
+    () =>
+      new Promise<typeof late>((r) => {
+        resolve = r
+      }),
+  )
+  const { client } = await setup({}, open)
+  const { ws } = client()
+  await once(ws, 'open')
+  ws.send(JSON.stringify(start))
+  await vi.waitFor(() => expect(open).toHaveBeenCalledOnce())
+  ws.close()
+  await once(ws, 'close')
+  resolve(late)
+  await vi.waitFor(() => expect(late.close).toHaveBeenCalledOnce())
+})
+it('ends sessions at their time limit', async () => {
+  const { connect, calls } = await setup({ VOICE_SESSION_SECONDS: '1' })
+  const { ws } = await connect()
+  await once(ws, 'close')
+  expect(calls[0]!.close).toHaveBeenCalledOnce()
+})
+it('terminates stale peers that stop responding to ping', async () => {
+  const { client, calls } = await setup({ VOICE_HEARTBEAT_SECONDS: '1' })
+  const { ws } = client(undefined, false)
+  await once(ws, 'open')
+  ws.send(JSON.stringify(start))
+  await once(ws, 'close')
+  expect(calls[0]!.close).toHaveBeenCalledOnce()
+})
+it('keeps the prototype settings and requires both verification fields', () => {
+  expect(liveConfig(start).realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs).toBe(
+    400,
+  )
+  expect(lookup({ order_id: 'ORD-103', phone_digits: '1177' }).status).toBe('Processing')
+  for (const args of [
+    { order_id: 'ORD-103' },
+    { phone_digits: '1177' },
+    { order_id: 'ORD-103', phone_digits: '1178' },
+  ])
+    expect(lookup(args)).toEqual({ verified: false, error: 'Verification failed' })
+})
+it('closes a session on a sustained message burst', async () => {
+  const { connect, calls } = await setup({ VOICE_MESSAGES_PER_SECOND: '60' })
+  const { ws, events } = await connect()
+  const closed = once(ws, 'close')
+  for (let i = 0; i < 125; i++) ws.send(Buffer.alloc(640))
+  await closed
+  expect(events.at(-1)).toMatchObject({ type: 'error', message: expect.stringContaining('rate') })
+  expect(calls[0]!.close).toHaveBeenCalledOnce()
+})
+it('closes live sessions when the HTTP service shuts down', async () => {
+  const { connect, calls, stop } = await setup()
+  const { ws } = await connect()
+  const closed = once(ws, 'close')
+  stop()
+  await closed
+  expect(calls[0]!.close).toHaveBeenCalledOnce()
+})

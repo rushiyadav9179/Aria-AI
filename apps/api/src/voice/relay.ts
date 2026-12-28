@@ -1,0 +1,183 @@
+import type { Server } from 'node:http'
+import { WebSocket, WebSocketServer } from 'ws'
+import { controlSchema, frameBytes, voicePath, type VoiceEvent } from '@aria/shared'
+import type { Config } from '../env.js'
+import {
+  openGemini,
+  providerError,
+  type OpenSession,
+  type LiveSession,
+  type ProviderEvent,
+} from './gemini.js'
+
+export function attachVoice(server: Server, config: Config, open: OpenSession = openGemini) {
+  const hub = new WebSocketServer({
+    noServer: true,
+    maxPayload: config.VOICE_MAX_MESSAGE_BYTES,
+    perMessageDeflate: false,
+  })
+  const stops = new Set<() => void>()
+  let stopping = false
+  server.on('upgrade', (req, socket, head) => {
+    const reject = (status: string) =>
+      socket.end('HTTP/1.1 ' + status + '\r\nConnection: close\r\n\r\n')
+    if (req.url !== voicePath) return reject('404 Not Found')
+    if (req.headers.origin !== config.WEB_ORIGIN) return reject('403 Forbidden')
+    if (stopping || hub.clients.size >= config.VOICE_MAX_CONNECTIONS)
+      return reject('503 Service Unavailable')
+    hub.handleUpgrade(req, socket, head, (ws) => hub.emit('connection', ws, req))
+  })
+  hub.on('connection', (ws) => {
+    let live: LiveSession | undefined
+    let started = false,
+      ready = false,
+      closed = false,
+      preview = false,
+      alive = true,
+      first = true,
+      setup = false
+    let frames = 0,
+      endpoint: number | undefined,
+      windowStart = performance.now(),
+      count = 0
+    const arrivals = new Float64Array(256)
+    const setupTimeout = setTimeout(() => finish('Voice session setup timed out.'), 18000)
+    const limit = setTimeout(
+      () => finish('Session time limit reached. Start a new call.'),
+      config.VOICE_SESSION_SECONDS * 1000,
+    )
+    const heartbeat = setInterval(() => {
+      if (!alive || ws.readyState !== WebSocket.OPEN) {
+        ws.terminate()
+        cleanup()
+        return
+      }
+      alive = false
+      ws.ping()
+    }, config.VOICE_HEARTBEAT_SECONDS * 1000)
+    const stop = () => finish('Server shutting down.')
+    stops.add(stop)
+    function cleanup() {
+      if (closed) return
+      closed = true
+      stops.delete(stop)
+      clearTimeout(setupTimeout)
+      clearTimeout(limit)
+      clearInterval(heartbeat)
+      live?.close()
+    }
+    function send(event: VoiceEvent) {
+      if (!closed && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(event))
+    }
+    function finish(reason?: string) {
+      if (closed) return
+      if (reason) send({ type: 'error', message: reason })
+      else send({ type: 'status', connection: 'disconnected', call: 'ended' })
+      cleanup()
+      ws.close(reason ? 1008 : 1000)
+      const force = setTimeout(() => ws.terminate(), 1500)
+      force.unref()
+      ws.once('close', () => clearTimeout(force))
+    }
+    const fail = (reason: unknown) => finish(providerError(reason))
+    function activate() {
+      if (!live || !setup || closed || ready) return
+      ready = true
+      clearTimeout(setupTimeout)
+      send({ type: 'status', connection: 'connected', call: preview ? 'thinking' : 'listening' })
+      if (preview) live.preview()
+    }
+    function emit(event: ProviderEvent) {
+      if (closed || ws.readyState !== WebSocket.OPEN) return
+      if (ws.bufferedAmount > 240000) return finish('Playback connection is too slow.')
+      if (Buffer.isBuffer(event)) {
+        if (!ready || event.length % 2 !== 0) return finish('Invalid provider audio.')
+        if (first) {
+          first = false
+          send({
+            type: 'first',
+            provider: endpoint === undefined ? null : performance.now() - endpoint,
+          })
+          endpoint = undefined
+        }
+        ws.send(event)
+        return
+      }
+      if (event.type === 'ready') {
+        setup = true
+        activate()
+        return
+      }
+      if (event.type === 'interrupt' || event.type === 'done') first = true
+      send(event)
+    }
+    ws.on('pong', () => {
+      alive = true
+    })
+    ws.on('close', cleanup)
+    ws.on('error', () => {
+      cleanup()
+      ws.terminate()
+    })
+    send({ type: 'status', connection: 'connecting', call: 'idle' })
+    ws.on('message', async (data, binary) => {
+      if (closed) return
+      const now = performance.now()
+      if (now - windowStart >= 1000) {
+        count = 0
+        windowStart = now
+      }
+      if (++count > config.VOICE_MESSAGES_PER_SECOND) return finish('Voice message rate exceeded.')
+      if (binary) {
+        if (!ready || !live || preview || !Buffer.isBuffer(data) || data.length !== frameBytes)
+          return finish('Invalid microphone frame.')
+        arrivals[++frames % 256] = now
+        try {
+          live.audio(data)
+        } catch (e) {
+          fail(e)
+        }
+        return
+      }
+      let json: unknown
+      try {
+        json = JSON.parse(data.toString())
+      } catch {
+        return finish('Malformed voice message.')
+      }
+      const result = controlSchema.safeParse(json)
+      if (!result.success) return finish('Invalid voice control.')
+      const msg = result.data
+      try {
+        if (msg.type === 'end') return finish()
+        if (msg.type === 'start' && !started) {
+          started = true
+          preview = msg.preview
+          live = await open(config, msg, emit, fail)
+          if (closed) {
+            live.close()
+            return
+          }
+          activate()
+        } else if (ready && live && !preview && msg.type === 'tone') {
+          live.tone(msg.tone)
+        } else if (
+          ready &&
+          !preview &&
+          msg.type === 'endpoint' &&
+          msg.frame <= frames &&
+          frames - msg.frame < 256
+        ) {
+          endpoint = arrivals[msg.frame % 256]
+        } else finish('Control not allowed in this session state.')
+      } catch (e) {
+        fail(e)
+      }
+    })
+  })
+  return () => {
+    stopping = true
+    for (const stop of stops) stop()
+    hub.close()
+  }
+}

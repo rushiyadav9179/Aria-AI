@@ -1,3 +1,4 @@
+import { VoiceAgent } from './voice/VoiceAgent'
 import { useEffect, useState } from 'react'
 import { AudioLines, ChartNoAxesCombined, History, Mic, RefreshCw } from 'lucide-react'
 import { healthSchema } from '@aria/shared'
@@ -6,7 +7,7 @@ const pages = [
   {
     title: 'Voice Agent',
     icon: Mic,
-    description: 'Voice calling is not available in this workspace yet.',
+    description: '',
   },
   { title: 'Call History', icon: History, description: 'Call history is not connected yet.' },
   {
@@ -91,7 +92,7 @@ export function App() {
           <Connection />
         </div>
       </header>
-      <main className="mx-auto max-w-5xl px-5 py-8 sm:py-12">
+      <main className="mx-auto max-w-5xl px-5 py-5 sm:py-7">
         <nav
           aria-label="Workspace"
           className="flex flex-wrap gap-1 border-b border-stone-300 sm:gap-5"
@@ -108,18 +109,22 @@ export function App() {
             </button>
           ))}
         </nav>
-        <section
-          aria-labelledby="title"
-          className="mt-7 rounded-2xl border border-stone-200 bg-white px-6 py-16 text-center sm:py-24"
-        >
-          <div className="mx-auto mb-5 grid size-16 place-items-center rounded-full bg-teal-50 text-teal-800">
-            <page.icon size={30} aria-hidden />
-          </div>
-          <h1 id="title" className="text-3xl font-semibold tracking-tight">
-            {page.title}
-          </h1>
-          <p className="mt-3 text-stone-600">{page.description}</p>
-        </section>
+        {page === pages[0] ? (
+          <VoiceAgent api={api} />
+        ) : (
+          <section
+            aria-labelledby="title"
+            className="mt-7 rounded-2xl border border-stone-200 bg-white px-6 py-16 text-center sm:py-24"
+          >
+            <div className="mx-auto mb-5 grid size-16 place-items-center rounded-full bg-teal-50 text-teal-800">
+              <page.icon size={30} aria-hidden />
+            </div>
+            <h1 id="title" className="text-3xl font-semibold tracking-tight">
+              {page.title}
+            </h1>
+            <p className="mt-3 text-stone-600">{page.description}</p>
+          </section>
+        )}
       </main>
     </>
   )

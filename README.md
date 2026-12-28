@@ -1,6 +1,6 @@
 # Aria AI
 
-A multilingual Aura Skincare voice assistant for the Datastraw assessment. The production workspaces currently provide the application shell and health API. The validated Phase 0 voice experiment remains in prototype/. Production calling is reserved for Phase 2.
+A multilingual Aura Skincare voice assistant for the Datastraw assessment. The React application streams voice through an Express WebSocket relay to Gemini Live. The validated Phase 0 experiment remains independently runnable in prototype/.
 
 ## Start on Windows
 
@@ -15,7 +15,7 @@ npm.cmd run dev
 
 Open [Aria](http://127.0.0.1:5173) and [API health](http://127.0.0.1:4000/api/health). Use the exact frontend origin to match CORS. Stop with Ctrl+C. After installation use npm.cmd run dev for subsequent launches. npm.cmd ci reproduces the root lockfile on clean checkouts. The isolated prototype requires a separate npm.cmd ci --prefix prototype on a fresh machine.
 
-The page shows the result of a real health request. Refresh the connection to recheck, or retry after an error. Voice Agent, Call History and Analytics are placeholders. No customer data, metrics or calls are simulated.
+The page shows the result of a real health request. Refresh the connection to recheck, or retry after an error. Voice Agent opens a real session only after Start Call or Preview. Call History and Analytics remain placeholders. Use synthetic customer information. Confirm free quota before starting a session, including previews. There is no paid fallback.
 
 ## Environment
 
@@ -27,15 +27,29 @@ Keep the ignored root .env local. Do not overwrite an existing file. Shell varia
 | PORT              | 4000 on loopback                                                              |
 | WEB_ORIGIN        | http://127.0.0.1:5173 without a trailing slash                                |
 | GEMINI_API_KEY    | Server only. Optional for health and offline tests. Never add a VITE_ prefix. |
-| GEMINI_LIVE_MODEL | gemini-3.1-flash-live-preview, reserved for the voice migration               |
+| GEMINI_LIVE_MODEL | gemini-3.1-flash-live-preview, selected at session setup                      |
 | VITE_API_URL      | http://127.0.0.1:4000 without /api. Update with PORT.                         |
+
+The API uses these optional numeric limits from the same root file. VOICE_MAX_CONNECTIONS defaults to 4, VOICE_MAX_MESSAGE_BYTES to 4096, VOICE_MESSAGES_PER_SECOND to 120, VOICE_SESSION_SECONDS to 600 and VOICE_HEARTBEAT_SECONDS to 15. A microphone message must always contain exactly 640 bytes.
+
+## Manual voice checks
+
+Only run these checks with verified free quota. Use headphones in Chrome or Edge on the exact loopback URL above. The API connection badge checks HTTP health only. The voice indicator changes separately.
+
+- [ ] Preview Kore and Aoede, then start a call. Grant microphone access and wait for Listening. Verify that the level meter moves. Permission denial should show a recoverable error.
+- [ ] Ask about ₹498 and ₹499 shipping in English. Ask “डिलीवरी में कितने दिन लगते हैं?” and “Unopened product ka return kaise hoga?” Check both language and policy accuracy against docs/REQUIREMENTS.md.
+- [ ] Speak over a reply. Confirm immediate silence from the prior turn and a clean response to the new question. Mute, speak, unmute and verify microphone recovery.
+- [ ] Move speed between 0.7×, 1× and 1.3×. Check perceived pitch and pauses. Switch Friendly, Formal and Empathetic between turns. End the call before changing voice.
+- [ ] Use only the test order ORD-103. Provide 1177 when asked and expect Processing. In a fresh session try 9999 and expect no order details. Review tool events in diagnostics.
+- [ ] Compare live transcripts with spoken words. Record all turn latencies, frame gaps, clipping and backlog. Test consecutive turns and retain slow and unmeasured turns in the notes. The target is below 2,000 ms.
+- [ ] End during playback, reconnect, then navigate away while connected. Check that playback stops and the browser releases microphone access.
 
 ## Workspaces
 
 | Location        | Purpose                                                                                                                          |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | apps/web        | @aria/web uses React, TypeScript, Vite, Tailwind and Lucide                                                                      |
-| apps/api        | @aria/api uses Express, Zod, Helmet and CORS. ws and the Gemini SDK are installed for later use.                                 |
+| apps/api        | @aria/api uses Express, Zod, Helmet and CORS. ws and the Gemini SDK handle live audio.                                           |
 | packages/shared | @aria/shared publishes local ESM and TypeScript declarations for both apps                                                       |
 | prototype       | Separate voice reference and lockfile. See [its instructions](prototype/README.md).                                              |
 | docs            | [Architecture](docs/ARCHITECTURE.md), [requirements](docs/REQUIREMENTS.md) and [phase progress](docs/IMPLEMENTATION_PROGRESS.md) |
