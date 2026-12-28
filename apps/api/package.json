@@ -8,7 +8,11 @@
     "typecheck": "tsc --noEmit -p tsconfig.check.json",
     "test": "vitest run",
     "dev": "tsx watch src/server.ts",
-    "start": "node dist/server.js"
+    "start": "node dist/server.js",
+    "db:check": "tsx src/db/cli.ts check",
+    "db:migrate": "tsx src/db/cli.ts migrate",
+    "db:seed": "tsx src/db/cli.ts seed",
+    "db:test": "npm run build -w @aria/shared && tsx test/db.integration.ts"
   },
   "dependencies": {
     "@aria/shared": "*",
@@ -16,12 +20,14 @@
     "cors": "^2.8.5",
     "express": "^5.2.1",
     "helmet": "^8.1.0",
+    "pg": "^8.23.1",
     "ws": "^8.18.3",
     "zod": "^4.1.0"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.0",
+    "@types/pg": "^8.23.1",
     "@types/supertest": "^6.0.3",
     "@types/ws": "^8.18.1",
     "supertest": "^7.1.0",

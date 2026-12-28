@@ -10,7 +10,40 @@ const origin = z.string().refine((value) => {
     return false
   }
 })
+export function databaseUrl(value: string | undefined) {
+  if (!value) throw new Error('Missing DATABASE_URL')
+  try {
+    const url = new URL(value)
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+    const modes = url.searchParams.getAll('sslmode')
+    const binding = url.searchParams.getAll('channel_binding')
+    if (
+      !['postgres:', 'postgresql:'].includes(url.protocol) ||
+      !url.hostname ||
+      !url.username ||
+      !url.password ||
+      url.pathname.length < 2 ||
+      url.hash ||
+      /\*{3}|•/.test(decodeURIComponent(url.password)) ||
+      [...url.searchParams.keys()].some((key) => !['sslmode', 'channel_binding'].includes(key)) ||
+      modes.length !== 1 ||
+      !(
+        modes[0] === 'require' ||
+        modes[0] === 'verify-full' ||
+        (local && modes[0] === 'disable')
+      ) ||
+      binding.length > 1 ||
+      (binding.length && binding[0] !== 'require')
+    )
+      throw Error()
+    return url
+  } catch {
+    throw new Error('Invalid DATABASE_URL. Check credentials and TLS settings.')
+  }
+}
+
 const environment = z.object({
+  DATABASE_URL: z.string().trim().optional(),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   WEB_ORIGIN: origin.default('http://127.0.0.1:5173'),

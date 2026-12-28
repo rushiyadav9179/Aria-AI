@@ -22,7 +22,11 @@
     "test:prototype": "npm --prefix prototype test",
     "lint": "eslint apps packages --max-warnings 0",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "db:check": "npm run db:check -w @aria/api",
+    "db:migrate": "npm run db:migrate -w @aria/api",
+    "db:seed": "npm run db:seed -w @aria/api",
+    "db:test": "npm run db:test -w @aria/api"
   },
   "dependencies": {
     "@google/genai": "3.12.0"

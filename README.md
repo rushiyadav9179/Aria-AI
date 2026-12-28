@@ -30,7 +30,40 @@ Keep the ignored root .env local. Do not overwrite an existing file. Shell varia
 | GEMINI_LIVE_MODEL | gemini-3.1-flash-live-preview, selected at session setup                      |
 | VITE_API_URL      | http://127.0.0.1:4000 without /api. Update with PORT.                         |
 
+DATABASE_URL is a backend-only variable required for the database commands. It has no default.
+
 The API uses these optional numeric limits from the same root file. VOICE_MAX_CONNECTIONS defaults to 4, VOICE_MAX_MESSAGE_BYTES to 4096, VOICE_MESSAGES_PER_SECOND to 120, VOICE_SESSION_SECONDS to 600 and VOICE_HEARTBEAT_SECONDS to 15. A microphone message must always contain exactly 640 bytes.
+
+## PostgreSQL setup and verification
+
+The Phase 3 database is Neon PostgreSQL on the Free plan in AWS Singapore. The candidate had reached the Supabase free-project limit. No Supabase account features, plugins or RLS helpers are used.
+
+1. In Neon’s Connect dialog select the intended database and the pooled endpoint. Copy the unmasked URL into DATABASE_URL in the ignored root .env. Keep the TLS and channel binding options. Do not put the value in a command, a screenshot, a VITE_ variable or source control.
+2. From the root run the commands below. The initial migration role must have database CREATE permission. Subsequent runs require access to the private aria schema. These commands are explicit. Normal application startup never runs them.
+3. Verify that the second seed reports zeros. Run the integration checks only on an authorized development database. They create a uniquely named schema in a rollback-only transaction and confirm removal. They need permission to create schemas.
+
+```powershell
+Set-Location 'D:\04_Projects\aria-ai'
+npm.cmd install
+npm.cmd run db:check
+npm.cmd run db:migrate
+npm.cmd run db:seed
+npm.cmd run db:seed
+npm.cmd run db:test
+```
+
+The pool is lazy. A missing or malformed connection string fails database operations without taking down local voice development. The health endpoint reports HTTP service health only. An idle Neon compute may take time to resume. Connection acquisition retries one transient failure. If authentication fails, check the unmasked URL locally. After a timeout, verify the current state before retrying writes. Free usage is finite. Check the Neon console before extended testing and do not enable billing.
+
+### Fictional orders for later testing
+
+| Order   | Last four | Status     | Lines                    | Total |
+| ------- | --------- | ---------- | ------------------------ | ----- |
+| ORD-103 | 1177      | Processing | Cloud Cleanser + Dew Gel | ₹548  |
+| ORD-104 | 0832      | Shipped    | Day Veil                 | ₹499  |
+| ORD-105 | 5421      | Delivered  | 2 × Rose Mist            | ₹538  |
+| ORD-106 | 6940      | Cancelled  | 2 × Cloud Cleanser       | ₹598  |
+
+Keep leading zeros when entering verification digits. These are test records, not brand policies. Only ORD-103 is recognized by the current voice mock. No SQL-backed voice tool, cancellation workflow, settings editor or history UI is enabled. Calls do not automatically write to PostgreSQL.
 
 ## Manual voice checks
 
@@ -49,7 +82,7 @@ Only run these checks with verified free quota. Use headphones in Chrome or Edge
 | Location        | Purpose                                                                                                                          |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | apps/web        | @aria/web uses React, TypeScript, Vite, Tailwind and Lucide                                                                      |
-| apps/api        | @aria/api uses Express, Zod, Helmet and CORS. ws and the Gemini SDK handle live audio.                                           |
+| apps/api        | @aria/api uses Express, Zod, Helmet, CORS and pg. ws and the Gemini SDK handle live audio.                                       |
 | packages/shared | @aria/shared publishes local ESM and TypeScript declarations for both apps                                                       |
 | prototype       | Separate voice reference and lockfile. See [its instructions](prototype/README.md).                                              |
 | docs            | [Architecture](docs/ARCHITECTURE.md), [requirements](docs/REQUIREMENTS.md) and [phase progress](docs/IMPLEMENTATION_PROGRESS.md) |

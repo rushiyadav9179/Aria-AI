@@ -1,3 +1,4 @@
+import { closeDatabase } from './db/pool.js'
 import { attachVoice } from './voice/relay.js'
 import { createApp } from './app.js'
 import { loadConfig } from './env.js'
@@ -13,6 +14,10 @@ server.on('error', (error: NodeJS.ErrnoException) => {
 })
 function shutdown() {
   closeVoice()
+  void closeDatabase().catch(() => {
+    console.error('Database shutdown failed')
+    process.exitCode = 1
+  })
   const timeout = setTimeout(() => server.closeAllConnections(), 5000)
   timeout.unref()
   server.close((err) => {

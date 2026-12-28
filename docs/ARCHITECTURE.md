@@ -1,4 +1,4 @@
-# Phase 2 voice architecture
+# Aria application architecture
 
 ```mermaid
 flowchart LR
@@ -65,3 +65,94 @@ The client uses performance.now and maps the output worklet clock through getOut
 No microphone recordings are persisted. Transcript data is in memory. Audio frames bypass React state and the meter updates via a ref. End, unmount, socket loss, provider failure and session limits release resources. The relay pings periodically, terminates stale peers and closes sessions on shutdown. Upload backlog over 16,000 bytes or relay backlog over 240,000 bytes ends the call. There is no automatic reconnect or paid fallback.
 
 The application is local and unauthenticated. Origin checks are browser protections, not caller identity. The mock tool checks only the two synthetic fields. Do not expose the server publicly.
+
+## Phase 3 PostgreSQL boundary
+
+Neon Free in AWS Singapore replaces the planned Supabase project because the free-project limit was reached. Only the API workspace imports pg. The existing voice adapter continues to use its isolated mock. The following diagram describes the database layer available to future services.
+
+```mermaid
+erDiagram
+  CUSTOMERS ||--o{ ORDERS : places
+  ORDERS ||--o{ ORDER_ITEMS : contains
+  PRODUCTS ||--o{ ORDER_ITEMS : identifies
+  CALL_RECORDS ||--o{ TRANSCRIPTS : orders
+  CALL_RECORDS ||--o{ TOOL_EXECUTION_LOGS : records
+  CUSTOMERS {
+    text id PK
+    text name
+    text phone_last4
+  }
+  PRODUCTS {
+    text id PK
+    text name
+    int price_paise
+  }
+  ORDERS {
+    uuid id PK
+    text order_id UK
+    text customer_id FK
+    text status
+    int total_paise
+    timestamptz ordered_at
+    timestamptz cancelled_at
+  }
+  ORDER_ITEMS {
+    uuid order_ref PK,FK
+    text product_id PK,FK
+    int quantity
+    int unit_price_paise
+  }
+  VOICE_SETTINGS {
+    boolean singleton PK
+    text voice
+    numeric speed
+    text tone
+    text language
+    text response_length
+    text custom_instructions
+  }
+  CALL_RECORDS {
+    uuid id PK
+    timestamptz started_at
+    timestamptz ended_at
+    bigint duration_ms
+    text status
+    text language
+    text sentiment
+    text summary
+    text outcome
+    jsonb latency_metrics
+  }
+  TRANSCRIPTS {
+    uuid id PK
+    uuid call_id FK
+    int sequence_no
+    text speaker
+    text content
+  }
+  TOOL_EXECUTION_LOGS {
+    uuid id PK
+    uuid call_id FK
+    text tool_name
+    jsonb sanitized_arguments
+    jsonb sanitized_result
+    text status
+    int duration_ms
+  }
+```
+
+Prices and line snapshots are integer paise. Order IDs are unique public references distinct from internal UUIDs. The composite order-item primary key allows one line per product. Order totals are computed from seed line snapshots. Customer and product deletion is restricted while referenced. The settings table has one row for the current local application. A call's duration derives from timestamps. Transcript sequence is unique within a call. Deleting a call cascades to its transcript and tool rows. No retention policy or deletion endpoint is implemented.
+
+### Transactions and migrations
+
+Use transaction(async client => { const repo = repositories(client) ... }) in backend code. A checked-out client owns the transaction, including its local search path, statement and lock limits. This avoids reliance on persistent session state on a pooled endpoint. The application pool allows four clients per process, a 12-second acquisition timeout and 15-second idle expiry. Transient acquisition failures get one retry after 500 ms. In-flight writes are never replayed. A failed rollback discards the connection. API shutdown and CLI completion drain the pool.
+
+The db:migrate command takes a transaction-scoped advisory lock and creates the private aria schema and schema_migrations ledger. Contiguous numbered SQL files under apps/api/migrations run in order, together with their tracking rows. Changed history fails closed using SHA-256 checksums normalized for Windows line endings. Add new migrations instead of editing applied ones. No automatic resets or drops occur. The two files define business records and call storage respectively.
+
+The db:seed command uses the same lock, a transaction and conflict-safe inserts. Existing customer, product, order and settings rows are never updated. Item rows are inserted only for newly created parent orders. Status changes use a single expected-status UPDATE and cannot reopen cancelled orders. This is a concurrency primitive, not a rule about who can cancel an order.
+
+### Access and failure handling
+
+The connection URL stays in the backend. The pool pins remote TLS to verify-full, preserves the Neon channel_binding parameter and enables node-postgres channel binding when offered. Only loopback test connections may explicitly disable TLS. The private schema and tables revoke PUBLIC access. No roles, grants to other users or provider-specific policies are added. Use a separate least-privileged runtime role before exposing business operations beyond this local assessment.
+
+SQL values are parameterized. The migration schema identifier is restricted to aria or a generated test name. Database errors are mapped to safe messages at command boundaries. No customer routes are registered. Verification requires an exact order and four-digit match and returns the same absence for mismatches. Tool metadata stores only boolean indicators for argument presence and verification. Neither raw payloads nor verification digits belong in logs. Transcript content and summaries can carry sensitive information. Recording them automatically requires a future approved privacy and retention design.

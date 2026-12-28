@@ -6,14 +6,14 @@ Checkpoint 1504414 contains the reference prototype. It captures 16 kHz mono PCM
 
 ## Proposed internal roadmap, Phases 0–14
 
-This is the team’s proposed sequence. Datastraw has not supplied an official roadmap. Phase 2 is the current stopping point. Phases 3–14 require approval.
+This is the team’s proposed sequence. Datastraw has not supplied an official roadmap. Phase 3 is the current stopping point. Phases 4–14 require approval.
 
 | Phase | Scope                                                                        | Status                               |
 | ----- | ---------------------------------------------------------------------------- | ------------------------------------ |
 | 0     | Validate the standalone voice prototype                                      | Completed                            |
 | 1     | Workspace foundation, typed contracts, shell, API health and offline tests   | Implemented                          |
 | 2     | Migrate the validated voice pipeline with regression comparisons             | Implemented, live validation pending |
-| 3     | Refine live session controls and interruption recovery                       | Proposed                             |
+| 3     | PostgreSQL database and synthetic business data on Neon                      | Implemented and verified             |
 | 4     | Improve multilingual response consistency and transcript handling            | Proposed                             |
 | 5     | Review brand knowledge and policy boundaries                                 | Proposed                             |
 | 6     | Validate order verification and tool behavior                                | Proposed                             |
@@ -67,4 +67,20 @@ The two comparable runs differed by 18 ms in their medians. Both reported zero f
 
 Chrome also exercised mute/unmute, preview, navigation cleanup and reconnection at 375 px. Each React run closed all three opened sessions. A local check found no configured key in workspace source or built browser files. All validation servers were stopped.
 
-**Readiness:** The migration is ready for a separately approved live check. No live calls were authorized for Phase 2. These mock timings do not establish the 2,000 ms live target, speech accuracy, provider compatibility in a real session, sustained free quota or acoustic playback quality. No physical microphone tests were performed in this phase. Do not start Phase 3 without approval.
+**Readiness:** The migration is ready for a separately approved live check. No live calls were authorized for Phase 2. These mock timings do not establish the 2,000 ms live target, speech accuracy, provider compatibility in a real session, sustained free quota or acoustic playback quality. No physical microphone tests were performed in this phase. The subsequent database phase does not resolve these voice issues.
+
+## Phase 3 validation
+
+Starting checkpoint 7dd5a02. The candidate selected Neon Free in AWS Singapore because the Supabase free-project allowance was exhausted. PostgreSQL remains backend-only. Phase 3 adds no customer endpoints, persisted voice workflow or business decisions to the existing tools.
+
+- Root npm install succeeded with pg 8.23.1 and @types/pg 8.23.1 in the API workspace. npm reported zero vulnerabilities.
+- The initial masked connection string failed authentication. After the candidate updated the ignored file, db:check connected successfully using TLS to Neon PostgreSQL 18. The pool validates its configuration only when database access is requested.
+- db:migrate applied 001_business.sql and 002_calls.sql. The repeat reported no pending migrations. db:seed inserted four customers, four products, four orders, five item rows and one settings row. The second run inserted zero rows.
+- Independent reads matched all four fictional order cases and found no order total mismatches, no PUBLIC table grants and no stored calls, transcripts or tool logs. The two migration ledger rows are separate from the eight application tables.
+- db:test passed on Neon PostgreSQL 18 and temporary local PostgreSQL 17. The initial test expected the same SQLSTATE for a restricted delete across both versions. PostgreSQL 18 returned 23001 and PostgreSQL 17 returned 23503. The test now verifies each server’s restriction code and checks a missing foreign key separately. Both rejected the invalid operations. No test schemas remained.
+- The rollback-only integration suite verified migration tracking, wrong verification details, compare-and-set conflicts, preservation of edited records and cancelled orders on reseed, line totals, settings changes, call timing, transcript sequence constraints, sanitized logs, referential integrity and rollback of cascades.
+- Type checking, ESLint and production builds passed. Rollup reported the two existing Zod annotation warnings. The offline suite passed 63 checks (4 shared, 44 API, 15 web). The isolated prototype passed 13 of 13.
+- npm run dev served HTTP 200 on /api/health. The WebSocket handshake reached the initial status without opening a provider. Chrome verified navigation at 375 px, connection failure and retry. A separate compiled browser run with synthetic microphone input and a mock provider handled two interrupted-conversation turns at 0.7×, preview, mute, unmute and reconnection. All three sessions closed. The measured 455 and 454 ms include mock timing only. Frame gaps and peak socket backlog were zero.
+- The prototype, web workspace, voice provider and shared contracts are unchanged. Source and compiled output scans found no configured credentials. No live Gemini calls or physical microphone checks were performed. The existing language, interruption, transcript timing and free quota questions remain open. All temporary validation services were stopped.
+
+See README.md for exact commands and sample orders. Phase 4 has not started.
