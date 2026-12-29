@@ -75,8 +75,7 @@ describe('transaction safety', () => {
       handle = client(query)
     await transaction(async () => 1, pool(vi.fn().mockResolvedValue(handle)))
     expect(query.mock.calls.map((call) => call[0])).toEqual([
-      'BEGIN',
-      expect.stringMatching(/^SET LOCAL/),
+      expect.stringMatching(/^BEGIN; SET LOCAL .*search_path TO "aria"/),
       'COMMIT',
     ])
     expect(handle.release).toHaveBeenCalledOnce()
@@ -110,13 +109,18 @@ describe('transaction safety', () => {
     const handle = client(query)
     expect(await migrate(handle)).toEqual(files.map((f) => f.name))
     expect(await migrate(handle)).toEqual([])
-    expect(history).toHaveLength(2)
+    expect(history).toHaveLength(3)
     history[0]!.checksum = 'changed'
     await expect(migrate(handle)).rejects.toThrow(/history/)
     await expect(migrate(handle, 'public')).rejects.toThrow(/schema/)
   })
   it('skips line inserts on conflicts without updates or deletes', async () => {
-    const query = vi.fn().mockResolvedValue({ rows: [], rowCount: 0 })
+    const query = vi.fn(async (sql: string, values: string[][]) => ({
+      rows: sql.includes('snapshot')
+        ? values[0]!.map((order_id) => ({ order_id, assessment_fixture: true }))
+        : [],
+      rowCount: 0,
+    }))
     expect(await seed(client(query))).toEqual({
       customers: 0,
       products: 0,

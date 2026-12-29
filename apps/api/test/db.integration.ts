@@ -32,16 +32,16 @@ async function run() {
         (await db.query('SELECT 1 FROM pg_namespace WHERE nspname=$1', [schema])).rowCount,
         0,
       )
-      assert.equal((await migrate(db, schema)).length, 2)
+      assert.equal((await migrate(db, schema)).length, 3)
       assert.deepEqual(await migrate(db, schema), [])
       assert.equal((await db.query('SELECT current_schema() AS name')).rows[0].name, schema)
-      assert.equal((await db.query('SELECT name FROM schema_migrations')).rowCount, 2)
+      assert.equal((await db.query('SELECT name FROM schema_migrations')).rowCount, 3)
       stage = 'initial seed'
       assert.deepEqual(await seed(db), {
-        customers: 4,
-        products: 4,
-        orders: 4,
-        items: 5,
+        customers: 6,
+        products: 6,
+        orders: 6,
+        items: 6,
         settings: 1,
       })
       const repo = repositories(db)
@@ -55,13 +55,13 @@ async function run() {
       assert.equal(await repo.orders.verified('ORD-103', '9999'), null)
       assert.equal(await repo.orders.verified('ORD-999', '1177'), null)
       assert.equal(await repo.orders.verified('invalid', '1177'), null)
-      assert.equal((await repo.orders.verified('ORD-104', '0832'))?.status, 'Shipped')
+      assert.equal((await repo.orders.verified('ORD-104', '5602'))?.status, 'Delivered')
       const items = await repo.orderItems.list(order.order_id)
       assert.equal(
         items.reduce((sum, i) => sum + i.quantity * i.unit_price_paise, 0),
         order.total_paise,
       )
-      assert.equal((await repo.products.list()).length, 4)
+      assert.equal((await repo.products.list()).length, 6)
       assert.ok(await repo.products.get(items[0]!.product_id))
       stage = 'atomic update and non-destructive seed'
       const cancelled = await repo.orders.compareAndSet(order.order_id, 'Processing', 'Cancelled')

@@ -38,16 +38,22 @@ function normalize(text: string) {
     .trim()
 }
 
+export function normalizeId(order: string) {
+  if (!/^[\p{L}\p{M}\p{Nd}\s‐‑–—-]+$/u.test(order)) return
+  const id = /^ord ?(\d{3,12})$/.exec(normalize(order))
+  return id ? 'ORD-' + id[1] : undefined
+}
+
 export function normalizeArguments(order: string, phone: string) {
   if (
     !/^[\p{L}\p{M}\d०-९٠-٩۰-۹０-９\s‐‑–—-]+$/u.test(order) ||
     !/^[\p{L}\p{M}\d०-९٠-٩۰-۹０-９\s]+$/u.test(phone)
   )
     return
-  const id = /^ord ?(\d{3,12})$/.exec(normalize(order))
+  const id = normalizeId(order)
   const suffix = normalize(phone)
   if (!id || !/^\d{4}$/.test(suffix)) return
-  return { order_id: 'ORD-' + id[1], phone_digits: suffix }
+  return { order_id: id, phone_digits: suffix }
 }
 
 // This grammar only authorizes a mock lookup. It never filters audio or captions.

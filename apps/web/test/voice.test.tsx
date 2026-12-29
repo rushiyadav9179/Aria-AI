@@ -229,3 +229,48 @@ it('never checks in during preview or after manual close', async () => {
     vi.useRealTimers()
   }
 })
+
+it('renders actual cancellation status, clears failed verification and labels simulated transfers', async () => {
+  vi.stubGlobal('WebSocket', Socket)
+  const previous = Socket.current
+  render(<VoiceAgent api="http://127.0.0.1:4000" />)
+  click('Start Call')
+  await waitFor(() => expect(Socket.current).not.toBe(previous))
+  const ws = Socket.current
+  act(() => {
+    ws.event({ type: 'status', connection: 'connected', call: 'listening' })
+    ws.event({
+      type: 'tool',
+      verified: true,
+      name: 'cancel_order',
+      outcome: 'cancelled',
+      status: 'Cancelled',
+      order: 'ORD-103',
+      durationMs: 18,
+    })
+  })
+  expect(screen.getByText(/Verified order/).textContent).toContain('Cancelled')
+  act(() =>
+    ws.event({
+      type: 'tool',
+      verified: false,
+      name: 'get_order_details',
+      outcome: 'verification_failed',
+      durationMs: 9,
+    }),
+  )
+  expect(screen.queryByText(/Verified order/)).toBeNull()
+  act(() =>
+    ws.event({
+      type: 'tool',
+      verified: false,
+      name: 'transfer_to_human',
+      outcome: 'handoff_recorded',
+      durationMs: 9,
+      handoff: { reason: 'requested', summary: 'Customer requested help.' },
+    }),
+  )
+  expect(screen.getByText(/Simulated handoff/)).toBeTruthy()
+  expect(screen.getByText(/No representative/)).toBeTruthy()
+  click('End Call')
+})

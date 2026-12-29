@@ -1,5 +1,6 @@
+import { MockTools } from './mock-tools.js'
 import { it, expect } from 'vitest'
-import { MockTools, lookupName } from '../src/intelligence/tools.js'
+import { lookupName } from '../src/intelligence/tools.js'
 import { classifyIntent, parseEvidence } from '../src/intelligence/evidence.js'
 
 const displayed = 'p o r d 1 0 3 my phone number digits are 1 1 7 7'

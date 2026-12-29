@@ -200,6 +200,28 @@ export function VoiceAgent({ api }: { api: string }) {
           </p>
         </div>
       </div>
+      {v.order && (
+        <p
+          role="status"
+          className="mt-4 rounded-xl border border-teal-200 bg-teal-50 p-4 text-teal-950"
+        >
+          Verified order <strong>{v.order.id}</strong> · {v.order.status}
+        </p>
+      )}
+      {v.handoff && (
+        <section
+          role="status"
+          className="mt-4 rounded-xl border border-teal-200 bg-teal-50 p-4 text-teal-950"
+        >
+          <h3 className="font-semibold">Simulated handoff · {v.handoff.reason}</h3>
+          <p>
+            Customer · {v.handoff.customer ?? 'Unverified'} · Order ·{' '}
+            {v.handoff.order ?? 'Not verified'}
+          </p>
+          <p>{v.handoff.summary}</p>
+          <p>No representative has been contacted.</p>
+        </section>
+      )}
       <details className="mt-4 rounded-xl border border-stone-200 bg-white p-4">
         <summary className="cursor-pointer font-semibold">Technical diagnostics</summary>
         <dl className="mt-4 grid gap-3 sm:grid-cols-3">

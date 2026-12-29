@@ -1,3 +1,4 @@
+import { lookup } from './mock-tools.js'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { WebSocket } from 'ws'
@@ -6,7 +7,6 @@ import { eventSchema, voicePath, type VoiceEvent } from '@aria/shared'
 import { attachVoice } from '../src/voice/relay.js'
 import {
   liveConfig,
-  lookup,
   providerError,
   type ProviderEvent,
   type OpenSession,

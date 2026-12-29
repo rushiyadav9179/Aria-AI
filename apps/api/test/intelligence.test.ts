@@ -1,12 +1,13 @@
+import { MockTools } from './mock-tools.js'
 import { expect, it } from 'vitest'
 import { buildSystemPrompt } from '../src/intelligence/prompt.js'
 import { policies } from '../src/intelligence/policies.js'
-import { MockTools, cancellationPrerequisites, lookupName } from '../src/intelligence/tools.js'
+import { cancellationPrerequisites, lookupName } from '../src/intelligence/tools.js'
 import { liveConfig } from '../src/voice/gemini.js'
 
 const start = { type: 'start', voice: 'Kore', tone: 'Friendly', preview: false } as const
 const prompt = buildSystemPrompt()
-it('orders the five instruction levels and registers only the read mock outside preview', () => {
+it('orders the five instruction levels and registers the three live tools outside preview', () => {
   let index = -1
   for (const label of ['1. Security', '2. Verified', '3. Role', '4. Allowed', '5. Customer']) {
     expect(prompt.indexOf(label)).toBeGreaterThan(index)
@@ -15,7 +16,11 @@ it('orders the five instruction levels and registers only the read mock outside 
   const live = liveConfig(start)
   expect(live.systemInstruction).toBe(prompt)
   expect(live.tools).toEqual([
-    { functionDeclarations: [expect.objectContaining({ name: lookupName })] },
+    {
+      functionDeclarations: [lookupName, 'cancel_order', 'transfer_to_human'].map((name) =>
+        expect.objectContaining({ name }),
+      ),
+    },
   ])
   expect(liveConfig({ ...start, preview: true }).tools).toEqual([])
   expect(prompt).not.toMatch(/1177|ORD-103/)

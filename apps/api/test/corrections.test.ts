@@ -1,6 +1,7 @@
+import { MockTools } from './mock-tools.js'
 import { it, expect, vi, afterEach } from 'vitest'
 import { liveConfig } from '../src/voice/gemini.js'
-import { MockTools, lookupName } from '../src/intelligence/tools.js'
+import { lookupName } from '../src/intelligence/tools.js'
 import { normalizeArguments, parseEvidence } from '../src/intelligence/evidence.js'
 const start = { type: 'start', voice: 'Kore', tone: 'Friendly', preview: false } as const
 const args = { order_id: 'ORD-103', phone_digits: '1177' }

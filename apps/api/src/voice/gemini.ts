@@ -1,17 +1,17 @@
 import {
   GoogleGenAI,
   Modality,
-  Type,
+  type FunctionCall,
   StartSensitivity,
   type LiveConnectConfig,
   type LiveServerMessage,
   type Session,
 } from '@google/genai'
+import { toolNames } from '@aria/shared'
 import type { Start, SupportedTone, VoiceEvent } from '@aria/shared'
 import { buildSystemPrompt } from '../intelligence/prompt.js'
 import { styles, type Preferences } from '../intelligence/preferences.js'
-import { lookupName, MockTools } from '../intelligence/tools.js'
-export { lookup } from '../intelligence/tools.js'
+import { declarations, ToolSession } from '../intelligence/executor.js'
 import type { Config } from '../env.js'
 
 export interface LiveSession {
@@ -29,22 +29,6 @@ export type OpenSession = (
   fail: (reason: unknown) => void,
 ) => Promise<LiveSession>
 
-const tool = {
-  name: lookupName,
-  description:
-    'Track the caller’s own order only with a caller-supplied ID and last four phone digits. Never for returns, refunds or cancellation.',
-  parameters: {
-    type: Type.OBJECT,
-    properties: {
-      order_id: { type: Type.STRING, description: 'Order identifier in ORD-123 format' },
-      phone_digits: {
-        type: Type.STRING,
-        description: 'Last four phone digits, exactly four characters',
-      },
-    },
-    required: ['order_id', 'phone_digits'],
-  },
-}
 export function providerError(error: unknown) {
   const detail = error instanceof Error ? error.message : String(error)
   if (/429|quota|exhausted|rate.limit/i.test(detail))
@@ -72,19 +56,9 @@ export function liveConfig(
     speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
     inputAudioTranscription: {},
     outputAudioTranscription: {},
-    tools: preview ? [] : [{ functionDeclarations: [tool] }],
+    tools: preview ? [] : [{ functionDeclarations: declarations }],
     systemInstruction: buildSystemPrompt({ ...preferences, tone }),
   }
-}
-
-const clarification: Partial<Record<NonNullable<MockTools['reason']>, string>> = {
-  intent: 'clarify_intent',
-  ambiguous: 'confirm_identifier_and_intent',
-  identifier: 'ask_order_id',
-  suffix: 'ask_last_four',
-  incomplete: 'repeat_request',
-  expired: 'repeat_request',
-  limit: 'stop_verification',
 }
 
 export const openGemini: OpenSession = async (config, start, emit, fail) => {
@@ -101,11 +75,12 @@ export const openGemini: OpenSession = async (config, start, emit, fail) => {
               'Verification +' + Math.round(performance.now() - startAt) + ' ms · ' + category,
           })
       : undefined
-  const tools = new MockTools(trace)
+  const tools = new ToolSession(undefined, trace)
+  let epoch = 0
 
   // Live transcripts and function calls are independently delivered. Never
   // block the audio callback or use interim captions to satisfy a lookup.
-  type Call = { name?: string; id?: string; args?: Record<string, unknown> }
+  type Call = FunctionCall
   let pending: Call | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let consumed = false
@@ -117,8 +92,8 @@ export const openGemini: OpenSession = async (config, start, emit, fail) => {
     timer = setTimeout(
       () => {
         try {
-          trace?.('deadline · ' + (tools.hasText ? 'evaluate' : 'missing transcript'))
-          resolveLookup(!tools.hasText)
+          trace?.('deadline · ' + (tools.evidence.hasText ? 'evaluate' : 'missing transcript'))
+          resolveLookup()
         } catch (error) {
           fail(error)
         }
@@ -129,23 +104,33 @@ export const openGemini: OpenSession = async (config, start, emit, fail) => {
   function clearPending() {
     clearTimeout(timer)
     pending = undefined
+    epoch++
     tools.reset()
   }
-  function respond({ name, id, args }: Call, reject = false) {
-    const result = tools.invoke(start.preview ? undefined : name, reject ? undefined : args)
-    const next = tools.reason && clarification[tools.reason]
-    const incomplete = !!next && next !== 'stop_verification'
-    const response =
-      next && name === lookupName && !result.verified
-        ? {
-            verified: false,
-            error: incomplete ? 'Verification incomplete' : 'Verification failed',
-            next,
-          }
-        : result
-    session.sendToolResponse({ functionResponses: [{ id, name, response }] })
-    if (name === tool.name)
-      emit({ type: 'tool', name: lookupName, verified: result.verified, incomplete })
+  async function respond(call: Call, reject = false, started = performance.now()) {
+    const { name, id } = call
+    const generation = epoch
+    try {
+      if (start.preview) return
+      const { result, handoff, durationMs } = await tools.execute(call, reject, started)
+      if (stopped || generation !== epoch) return
+      session.sendToolResponse({ functionResponses: [{ id, name, response: { ...result } }] })
+      const known = toolNames.safeParse(name)
+      if (known.success)
+        emit({
+          type: 'tool',
+          name: known.data,
+          verified: result.verified,
+          incomplete: result.outcome === 'verification_incomplete',
+          outcome: result.outcome,
+          durationMs: Math.round(durationMs),
+          order: result.order,
+          status: result.status,
+          handoff,
+        })
+    } catch (e) {
+      if (!stopped) fail(e)
+    }
   }
   function resolveLookup(reject = false) {
     if (!pending || stopped) return
@@ -154,7 +139,7 @@ export const openGemini: OpenSession = async (config, start, emit, fail) => {
     clearTimeout(timer)
     consumed = true
     trace?.('lookup waited ' + Math.round(performance.now() - requestedAt) + ' ms')
-    respond(call, reject)
+    void respond(call, reject, requestedAt)
   }
   function message(m: LiveServerMessage) {
     if (stopped) return
@@ -172,10 +157,13 @@ export const openGemini: OpenSession = async (config, start, emit, fail) => {
         consumed = false
         emit({ type: 'interrupt' })
       }
-      if (c?.inputTranscription && consumed) trace?.('transcript ignored after tool result')
+      if (c?.inputTranscription?.text && consumed) {
+        tools.reset()
+        trace?.('late transcript invalidated authorization')
+      }
       if (c?.inputTranscription && !consumed) {
         tools.input(c.inputTranscription.text ?? '', c.inputTranscription.finished)
-        if (pending && tools.finalized) resolveLookup()
+        if (pending && tools.ready(pending.name)) resolveLookup()
         else if (pending && c.inputTranscription.text) armDeadline()
       }
       const interim = c?.interimInputTranscription?.text
@@ -191,6 +179,7 @@ export const openGemini: OpenSession = async (config, start, emit, fail) => {
           partial: false,
           text: c.inputTranscription.text,
         })
+      if (c?.outputTranscription?.text) tools.output(c.outputTranscription.text)
       if (c?.outputTranscription?.text)
         emit({
           type: 'transcript',
@@ -210,17 +199,17 @@ export const openGemini: OpenSession = async (config, start, emit, fail) => {
           consumed ||
           pending ||
           calls.length !== 1 ||
-          call.name !== lookupName
+          !toolNames.safeParse(call.name).success
         ) {
           resolveLookup(true)
           consumed = true
-          respond(call, true)
+          void respond(call, true)
           continue
         }
         pending = call
         requestedAt = performance.now()
         trace?.('lookup requested')
-        if (tools.finalized) resolveLookup()
+        if (tools.ready(call.name)) resolveLookup()
         else armDeadline()
       }
       if (c?.generationComplete) emit({ type: 'generated' })

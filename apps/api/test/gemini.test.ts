@@ -1,3 +1,38 @@
+import type { Request } from '../src/intelligence/store.js'
+vi.mock('../src/intelligence/store.js', async (original) => {
+  const actual = await original<typeof import('../src/intelligence/store.js')>()
+  return {
+    ...actual,
+    postgresStore: async ({ operation: op }: Request) => ({
+      result:
+        op.kind === 'deny'
+          ? op.result
+          : op.kind === 'cancel'
+            ? {
+                verified: true,
+                status: 'Cancelled',
+                outcome: 'cancelled',
+                order: op.grant.pair.order_id,
+              }
+            : op.kind === 'handoff'
+              ? { verified: false, simulated: true, outcome: 'handoff_recorded' }
+              : op.pair.order_id === 'ORD-103' && op.pair.phone_digits === '1177'
+                ? {
+                    verified: true,
+                    status: 'Processing',
+                    outcome: op.cancel ? 'confirmation_required' : 'lookup_success',
+                  }
+                : actual.failure('verification_failed'),
+      grant:
+        op.kind === 'lookup' && op.cancel
+          ? { pair: op.pair, ref: 'private', version: '1' }
+          : undefined,
+      durationMs: 1,
+      queryMs: 0,
+      acquireMs: 0,
+    }),
+  }
+})
 import { expect, it, vi } from 'vitest'
 import type { LiveConnectParameters, LiveServerMessage } from '@google/genai'
 import { parseEnv } from '../src/env.js'
@@ -97,7 +132,11 @@ it('adapts Gemini Live configuration, audio, transcript events, control notes an
   expect(emit).toHaveBeenCalledWith({ type: 'interrupt' })
   expect(mock.sendToolResponse).toHaveBeenCalledWith({
     functionResponses: [
-      { id: '1', name: 'get_order_details', response: { verified: true, status: 'Processing' } },
+      {
+        id: '1',
+        name: 'get_order_details',
+        response: { verified: true, outcome: 'lookup_success', status: 'Processing' },
+      },
     ],
   })
   receive({
@@ -119,7 +158,12 @@ it('adapts Gemini Live configuration, audio, transcript events, control notes an
         {
           id: '2',
           name: 'get_order_details',
-          response: { verified: false, error: 'Verification incomplete', next: 'repeat_request' },
+          response: {
+            verified: false,
+            outcome: 'verification_incomplete',
+            error: 'Verification incomplete',
+            next: 'repeat_request',
+          },
         },
       ],
     }),
@@ -130,6 +174,7 @@ it('adapts Gemini Live configuration, audio, transcript events, control notes an
 })
 
 async function timingSession(mode = 'development') {
+  let sequence = 0
   const events = vi.fn()
   mock.sendToolResponse.mockClear()
   let callbacks!: LiveConnectParameters['callbacks']
@@ -158,7 +203,7 @@ async function timingSession(mode = 'development') {
         toolCall: {
           functionCalls: [
             {
-              id: 'a',
+              id: sequence++ === 0 ? 'a' : String(sequence),
               name: 'get_order_details',
               args: { order_id: 'ORD-103', phone_digits: digits },
             },
@@ -177,11 +222,15 @@ it('waits for a late final transcription, honors the configured language and rej
   await input('Track ORD-103. My phone digits are 11', false)
   expect(result()).toBeUndefined()
   await input('77.', true)
-  expect(result()).toEqual({ verified: true, status: 'Processing' })
+  expect(result()).toEqual({ verified: true, outcome: 'lookup_success', status: 'Processing' })
   await receive({ serverContent: { turnComplete: true } })
   await input('Track ORD-103. My phone digits are 9999.', true)
   await request('9999')
-  expect(result()).toEqual({ verified: false, error: 'Verification failed' })
+  expect(result()).toEqual({
+    verified: false,
+    outcome: 'verification_failed',
+    error: 'Verification failed',
+  })
   session.close()
 })
 it.each([
@@ -207,13 +256,14 @@ it.each([
     if (mode === 'boundary') await receive({ serverContent: { turnComplete: true } })
     if (mode === 'cancel') await receive({ toolCallCancellation: { ids: ['a'] } })
     if (mode === 'close') session.close()
-    vi.advanceTimersByTime(500)
+    await vi.advanceTimersByTimeAsync(500)
     if (['close', 'interrupt', 'cancel'].includes(mode)) expect(result()).toBeUndefined()
     else if (mode === 'unflagged')
-      expect(result()).toEqual({ verified: true, status: 'Processing' })
+      expect(result()).toEqual({ verified: true, outcome: 'lookup_success', status: 'Processing' })
     else
       expect(result()).toEqual({
         verified: false,
+        outcome: 'verification_incomplete',
         error: 'Verification incomplete',
         next: 'repeat_request',
       })
@@ -221,9 +271,10 @@ it.each([
       await input('Track ORD-103 1177', true)
       await receive({ serverContent: { turnComplete: true } })
       await request()
-      vi.advanceTimersByTime(500)
+      await vi.advanceTimersByTimeAsync(500)
       expect(result()).toEqual({
         verified: false,
+        outcome: 'verification_incomplete',
         error: 'Verification incomplete',
         next: 'repeat_request',
       })
@@ -239,7 +290,7 @@ it('waits across separately transcribed sentences without consuming the first se
   await request()
   expect(result()).toBeUndefined()
   await input('My phone digits are 1177.', true)
-  expect(result()).toEqual({ verified: true, status: 'Processing' })
+  expect(result()).toEqual({ verified: true, outcome: 'lookup_success', status: 'Processing' })
   session.close()
 })
 it('uses new input events to settle beyond 450 ms without waiting out the cap', async () => {
@@ -247,18 +298,20 @@ it('uses new input events to settle beyond 450 ms without waiting out the cap', 
   try {
     const { session, input, request, result, events } = await timingSession()
     await request()
-    vi.advanceTimersByTime(370)
+    await vi.advanceTimersByTimeAsync(370)
     await input('Track O R D 1 0 3. My phone digits are ', false)
-    vi.advanceTimersByTime(300)
+    await vi.advanceTimersByTimeAsync(300)
     expect(result()).toBeUndefined()
     await input('1 1 7 7', true)
-    expect(result()).toEqual({ verified: true, status: 'Processing' })
+    expect(result()).toEqual({ verified: true, outcome: 'lookup_success', status: 'Processing' })
     const notices = events.mock.calls
       .map(([event]) => event.message)
       .filter(Boolean)
       .join(' ')
     expect(notices).toContain('lookup waited 670 ms')
-    expect(notices).not.toMatch(/phone digits|1177|Processing|O R D/)
+    expect(notices.replace(/tool reference [a-f0-9-]{36}/g, '')).not.toMatch(
+      /phone digits|1177|Processing|O R D/,
+    )
     session.close()
   } finally {
     vi.useRealTimers()
@@ -270,12 +323,13 @@ it('bounds a stream of unfinished fragments and does not leak data into the resu
     const { session, request, input, result } = await timingSession()
     await request()
     for (const part of ['Track', ' ORD103', ' 1177']) {
-      vi.advanceTimersByTime(350)
+      await vi.advanceTimersByTimeAsync(350)
       await input(part, false)
     }
-    vi.advanceTimersByTime(150)
+    await vi.advanceTimersByTimeAsync(150)
     expect(result()).toEqual({
       verified: false,
+      outcome: 'verification_incomplete',
       error: 'Verification incomplete',
       next: 'repeat_request',
     })
@@ -297,8 +351,13 @@ it.each([
       const { session, request, input, result, events } = await timingSession('production')
       await input(text!, true)
       await request()
-      vi.advanceTimersByTime(450)
-      expect(result()).toEqual({ verified: false, error: 'Verification incomplete', next })
+      await vi.advanceTimersByTimeAsync(450)
+      expect(result()).toEqual({
+        verified: false,
+        outcome: 'verification_incomplete',
+        error: 'Verification incomplete',
+        next,
+      })
       expect(events.mock.calls.some(([event]) => event.type === 'notice')).toBe(false)
       session.close()
     } finally {
@@ -316,9 +375,10 @@ it('keeps tracking across an ambiguous tool result and consumes the corrected ev
     await done()
     await input('p o r d 1 0 3 my phone number digits are 1 1 7 7', true)
     await request()
-    vi.advanceTimersByTime(450)
+    await vi.advanceTimersByTimeAsync(450)
     expect(result()).toEqual({
       verified: false,
+      outcome: 'verification_incomplete',
       error: 'Verification incomplete',
       next: 'confirm_identifier_and_intent',
     })
@@ -327,19 +387,80 @@ it('keeps tracking across an ambiguous tool result and consumes the corrected ev
       name: 'get_order_details',
       verified: false,
       incomplete: true,
+      outcome: 'verification_incomplete',
+      durationMs: 1,
     })
     await done()
     await input('ORD103', true)
     await done()
     await input('Phone number is 1177.', true)
     await request()
-    expect(result()).toEqual({ verified: true, status: 'Processing' })
+    expect(result()).toEqual({ verified: true, outcome: 'lookup_success', status: 'Processing' })
     await done()
     await input('Track ORD103 my phone digits are 9999', true)
     await request()
-    expect(result()).toEqual({ verified: false, error: 'Verification failed' })
+    expect(result()).toEqual({
+      verified: false,
+      outcome: 'verification_failed',
+      error: 'Verification failed',
+    })
     session.close()
   } finally {
     vi.useRealTimers()
   }
+})
+
+it('correlates cancellation and simulated handoff with provider ids and withholds grants', async () => {
+  const { input, request, session, receive, result } = await timingSession()
+  await input('Cancel ORD103 phone digits 1177', true)
+  await request()
+  expect(result().outcome).toBe('confirmation_required')
+  expect(JSON.stringify(result())).not.toMatch(/private|1177/)
+  await receive({
+    serverContent: {
+      outputTranscription: { text: 'Should I cancel order ORD-103?' },
+      turnComplete: true,
+    },
+  })
+  await input('Yes.', true)
+  await receive({
+    toolCall: {
+      functionCalls: [{ id: 'cancel-id', name: 'cancel_order', args: { order_id: 'ORD-103' } }],
+    },
+  })
+  expect(mock.sendToolResponse.mock.lastCall?.[0].functionResponses[0]).toEqual({
+    id: 'cancel-id',
+    name: 'cancel_order',
+    response: { outcome: 'cancelled', verified: true, order: 'ORD-103', status: 'Cancelled' },
+  })
+  await receive({ serverContent: { turnComplete: true } })
+  await input('I need a human', true)
+  await receive({
+    toolCall: {
+      functionCalls: [{ id: 'human-id', name: 'transfer_to_human', args: { reason: 'requested' } }],
+    },
+  })
+  expect(mock.sendToolResponse.mock.lastCall?.[0].functionResponses[0]).toEqual({
+    id: 'human-id',
+    name: 'transfer_to_human',
+    response: { outcome: 'handoff_recorded', verified: false, simulated: true },
+  })
+  session.close()
+})
+it('rejects parallel requests and unknown tools without echoing arguments', async () => {
+  const { session, input, receive } = await timingSession()
+  await input('Track ORD103 1177', true)
+  await receive({
+    toolCall: {
+      functionCalls: [
+        { id: 'one', name: 'cancel_order', args: { order_id: 'ORD103' } },
+        { id: 'two', name: 'unknown', args: { private: 'never' } },
+      ],
+    },
+  })
+  const replies = mock.sendToolResponse.mock.calls.map(([x]) => x.functionResponses[0])
+  expect(replies.map((x) => x.id).sort()).toEqual(['one', 'two'])
+  expect(replies.every((x) => x.response.verified === false)).toBe(true)
+  expect(JSON.stringify(replies)).not.toMatch(/never|ORD103|1177/)
+  session.close()
 })

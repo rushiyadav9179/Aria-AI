@@ -6,7 +6,7 @@ Checkpoint 1504414 contains the reference prototype. It captures 16 kHz mono PCM
 
 ## Proposed internal roadmap, Phases 0–14
 
-This is the team’s proposed sequence. Datastraw has not supplied an official roadmap. Phase 4.2 is the current stopping point. Phases 5–14 require approval.
+This is the team’s proposed sequence. Datastraw has not supplied an official roadmap. Phase 5 is the current stopping point. Phases 6–14 require approval.
 
 | Phase | Scope                                                                        | Status                               |
 | ----- | ---------------------------------------------------------------------------- | ------------------------------------ |
@@ -15,7 +15,7 @@ This is the team’s proposed sequence. Datastraw has not supplied an official r
 | 2     | Migrate the validated voice pipeline with regression comparisons             | Implemented, live validation pending |
 | 3     | PostgreSQL database and synthetic business data on Neon                      | Implemented and verified             |
 | 4     | Aria intelligence, seven mandatory policies and guardrails                   | Implemented, live validation pending |
-| 5     | Database-backed order lookup, cancellation and human handoff                 | Proposed                             |
+| 5     | Database-backed order lookup, cancellation and human handoff                 | Implemented, live validation pending |
 | 6     | Manager settings UI and persistence                                          | Proposed                             |
 | 7     | Define data retention and persistence requirements                           | Proposed                             |
 | 8     | Implement approved storage contracts                                         | Proposed                             |
@@ -114,3 +114,39 @@ The candidate reported passing Hindi, fresh invalid verification and both silenc
 - All eight initial replay cases now pass. Final offline counts were 4 shared, 171 API, 19 web and 13 prototype, or 207 total. Typecheck, ESLint, Prettier and build passed. Rollup reported the existing two Zod annotation warnings.
 - On alternate loopback ports Chrome used a muted synthetic microphone and injected mock provider with the compiled verification logic. HTTP health was 200. The display showed an ambiguous identifier, incomplete lookup and later verified result after explicit tracking and corrected fields. The diagnostic text omitted raw identifiers, suffix and protected status. One interruption, mute, unmute, 375 px preview, reconnect and navigation cleanup ran. Three sessions opened and stopped. This test used synthetic captions and did not evaluate recognition or audible replies.
 - No live Gemini calls, dependencies, database changes, automatic commits, pushes or Phase 5 work. See REQUIREMENTS.md for the physical retest and README.md for the development trace. Spoken behavior and the unrecorded regressions remain open.
+
+## Phase 5 validation
+
+Starting checkpoint 045a80c. The candidate reports 6/10 passes for the Phase 4.2 physical run. Phase 4.3 audio work is deferred. No physical microphone or live Gemini checks were run in Phase 5. The results below do not establish conversational reliability or the under-two-second voice target.
+
+### Assessment and migration
+
+Rechecked sections 3 and 5 of the original Datastraw assessment. The old Neon fixtures omitted ORD-101 and ORD-102. ORD-103 matched verification and status but differed in name, products and total. ORD-104 through ORD-106 differed in identity, suffix, product, total and status. Out for Delivery, payment and delivery notes were absent. The original ORD-106 Cancelled row matched the exact Phase 3 seed, including its synthetic cancellation timestamp. No runtime cancellation was reversed.
+
+The rollback-only rehearsal matched all six official orders. Applied 003_live_tools.sql and reconciled the fixtures together on Neon Free. Inserted six customer and six product rows, added two missing orders, corrected four existing rows and installed six order lines. Existing settings and unrelated data were preserved. Rerunning migrations reported none pending and reseeding reported zeros. Post-test reads matched all six IDs, customer names, suffixes, product lines, unit and total prices, payment, status and assessment notes. All three checksums matched and no generated integration schemas remained. No conflicts require approval.
+
+### Execution and security
+
+The SDK adapter registers all three functions, preserves function IDs and restricts concurrent requests. The PostgreSQL store checks evidence, locks and conditionally changes eligible orders, and commits sanitized execution metadata in the same transaction. Simulated handoffs have a real event and a local display. No support agent is contacted. See ARCHITECTURE.md for authorization and failure semantics and REQUIREMENTS.md for the physical script.
+
+- TypeScript, ESLint, Prettier, production build and Git whitespace checks passed. Rollup emitted two existing Zod annotation warnings. Source and built output were scanned for configured credentials.
+- 244 offline workspace tests passed (4 shared, 220 API, 20 web), plus 13 prototype tests. The original 207 checks were retained with updated database and tool assumptions. Added 50 checks. PostgreSQL integration scripts are separate.
+- Neon rollback tests passed. A disposable schema tested conflicting seed data, wrong credentials, leading zeros, non-Processing states, handoff logging, status/version changes, races, replay and persistence. Two independent transactions competing for one order produced one cancelled result and one already_cancelled result. The audit contained a single successful cancellation. A fresh session observed Cancelled. Cleanup succeeded.
+- A muted Chrome run with synthetic microphone capture and injected tool events on isolated ports verified HTTP 200, visible Cancelled status and a simulated handoff card, 375 px preview, mute/unmute, reconnect and navigation cleanup. Three sessions opened and stopped. This smoke test did not execute a real cancellation.
+
+### Performance observations
+
+Neon Free samples in milliseconds from the final isolated run, rounded to whole milliseconds. The clock for total starts at executor invocation in these tests. It includes pool wait, transaction setup, authorization, SQL, logging and commit. The business-query interval excludes audit and transaction setup. The race includes a test barrier to start both clients together. Zero denotes a sub-millisecond warm acquisition after rounding.
+
+| Path                                     | Pool | Business queries | Total         |
+| ---------------------------------------- | ---- | ---------------- | ------------- |
+| Successful lookup, three samples         | 0    | 85, 385, 81      | 358, 660, 323 |
+| Failed verification, two samples         | 0    | 86, 83           | 341, 334      |
+| Simulated handoff with verified identity | 0    | 80               | 348           |
+| Sequential cancellation                  | 0    | 192              | 461           |
+| Race winner                              | 540  | 172              | 989           |
+| Race loser                               | 1    | 337              | 1171          |
+
+The earlier isolated run measured 384–400 ms for successful lookups and 491 ms for a sequential cancellation. Network variation and cold acquisition matter. These are observed tool costs, not a voice latency guarantee. During a call diagnostics also include any wait for transcript evidence after the tool request. Actual provider, speech and playback latency remains unmeasured.
+
+Topics for the candidate to explain independently include retaining fixture history, transaction boundaries, session-only consent, behavior after uncertain commits and limiting what a simulated handoff discloses. No personal decisions file was written. Phase 6 has not started.

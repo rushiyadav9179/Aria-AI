@@ -51,6 +51,32 @@ export const metricsSchema = z.object({
   backlog: z.number().int().nonnegative(),
 })
 export type Metrics = z.infer<typeof metricsSchema>
+export const toolNames = z.enum(['get_order_details', 'cancel_order', 'transfer_to_human'])
+export const toolOutcomes = z.enum([
+  'lookup_success',
+  'verification_incomplete',
+  'verification_failed',
+  'confirmation_required',
+  'cancelled',
+  'cancellation_not_allowed',
+  'already_cancelled',
+  'handoff_recorded',
+  'invalid_arguments',
+  'temporary_failure',
+  'unexpected_error',
+  'duplicate',
+  'interrupted',
+])
+export const handoffReasons = z.enum(['damaged', 'requested', 'uncovered'])
+export const handoffSchema = z.strictObject({
+  reason: handoffReasons,
+  summary: z.string().max(240),
+  customer: z.string().optional(),
+  order: z.string().optional(),
+})
+export type Handoff = z.infer<typeof handoffSchema>
+export type ToolName = z.infer<typeof toolNames>
+export type ToolOutcome = z.infer<typeof toolOutcomes>
 export const eventSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('status'),
@@ -67,7 +93,12 @@ export const eventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('first'), provider: metricsSchema.shape.provider }),
   z.object({
     type: z.literal('tool'),
-    name: z.literal('get_order_details'),
+    name: toolNames,
+    outcome: toolOutcomes.optional(),
+    durationMs: z.number().nonnegative().optional(),
+    order: z.string().optional(),
+    status: z.string().optional(),
+    handoff: handoffSchema.optional(),
     verified: z.boolean(),
     incomplete: z.boolean().optional(),
   }),

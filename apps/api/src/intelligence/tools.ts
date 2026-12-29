@@ -3,20 +3,10 @@ import { z } from 'zod'
 import { cancellableStatus } from './policies.js'
 
 export const lookupName = 'get_order_details'
-const fields = z.strictObject({
+export const fields = z.strictObject({
   order_id: z.string().regex(/^ORD-[0-9]{3,12}$/),
   phone_digits: z.string().regex(/^[0-9]{4}$/),
 })
-const denied = { verified: false, error: 'Verification failed' } as const
-export function lookup(input: unknown) {
-  const result = fields.safeParse(input)
-  return result.success && result.data.order_id === 'ORD-103' && result.data.phone_digits === '1177'
-    ? ({ verified: true, status: 'Processing' } as const)
-    : denied
-}
-
-// A prerequisite for a future action, never an authorization from model arguments.
-// All fields must come from server-held state. No write path exists in Phase 4.
 export function cancellationPrerequisites(
   orderId: string,
   state: {
@@ -63,8 +53,18 @@ type Reason =
   | 'unsupported'
 const lifetime = 30000
 
-export class MockTools {
+export class Verification {
   private turn = ''
+  private cancel = false
+  get wantsCancellation() {
+    return this.cancel
+  }
+  get transcript() {
+    return this.hasText ? this.turn.trim() : ''
+  }
+  get isFinal() {
+    return this.finished && this.hasText
+  }
   private incomplete = false
   private finished = false
   private expires = 0
@@ -74,7 +74,10 @@ export class MockTools {
   private afterLookup = false
   private receivedAt = 0
   private rejection?: Reason
-  constructor(private readonly trace?: (category: string) => void) {}
+  constructor(
+    private readonly trace?: (category: string) => void,
+    private readonly allowCancellation = false,
+  ) {}
   get state() {
     return this.phase
   }
@@ -126,6 +129,7 @@ export class MockTools {
   }
   reset() {
     this.context = undefined
+    this.cancel = false
     this.expires = 0
     this.clearTurn()
     this.afterLookup = false
@@ -134,7 +138,10 @@ export class MockTools {
   }
   private evaluate(): Context | undefined {
     if (!this.hasText || performance.now() >= this.expires) return
-    const part = parseEvidence(this.turn)
+    const cancel = this.allowCancellation && classifyIntent(this.turn) === 'cancellation'
+    const part = parseEvidence(
+      cancel ? this.turn.replace(/\bcancel\b|रद्द|कैंसल/giu, 'track') : this.turn,
+    )
     if (!part) return
     const prior = this.context
     const tracking = part.tracking || !!prior?.tracking
@@ -149,7 +156,11 @@ export class MockTools {
   }
   private collect() {
     this.expire()
+    const intent = classifyIntent(this.turn)
     const current = this.evaluate()
+    if (!current) this.cancel = false
+    else if (intent === 'cancellation' || intent === 'tracking')
+      this.cancel = intent === 'cancellation'
     const reason: Reason | undefined =
       this.rejection === 'expired'
         ? 'expired'
@@ -199,7 +210,7 @@ export class MockTools {
     const { reason } = this.collect()
     if (!reason) this.reset()
   }
-  invoke(name: unknown, args: unknown) {
+  authorize(name: unknown, args: unknown) {
     const { current, reason } = this.collect()
     this.afterLookup = true
     const reject = (why: Reason, retainIntent = false) => {
@@ -210,11 +221,11 @@ export class MockTools {
         this.expires = retainIntent ? performance.now() + lifetime : 0
         this.transition('verification_failed')
       }
-      return denied
+      return undefined
     }
     if (name !== lookupName) {
       reject('unsupported')
-      return { verified: false, error: 'Unsupported tool' } as const
+      return undefined
     }
     if (++this.attempts > 3) return reject('limit')
     if (reason) return reject(reason)
@@ -224,11 +235,15 @@ export class MockTools {
       : undefined
     if (!parsed || parsed.order_id !== current?.order || parsed.phone_digits !== current?.digits)
       return reject('arguments', true)
-    const result = lookup(parsed)
-    if (!result.verified) return reject('mismatch', true)
-    this.rejection = undefined
-    this.transition('verified')
-    this.trace?.('tool verified')
-    return result
+    return parsed
+  }
+  complete(success: boolean) {
+    this.rejection = success ? undefined : 'mismatch'
+    if (!success) {
+      this.context = { tracking: true }
+      this.expires = performance.now() + lifetime
+    }
+    this.transition(success ? 'verified' : 'verification_failed')
+    this.trace?.(success ? 'tool verified' : 'tool rejected · mismatch')
   }
 }

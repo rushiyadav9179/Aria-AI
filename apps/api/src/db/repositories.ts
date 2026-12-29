@@ -13,7 +13,7 @@ import { z } from 'zod'
 const customerId = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
 const orderId = z.string().regex(/^ORD-[0-9]{3,12}$/)
 const digits = z.string().regex(/^[0-9]{4}$/)
-const status = z.enum(['Processing', 'Shipped', 'Delivered', 'Cancelled'])
+const status = z.enum(['Processing', 'Out for Delivery', 'Shipped', 'Delivered', 'Cancelled'])
 const uuid = z.uuid()
 const settingsSchema = voiceSettingsSchema
   .extend({
@@ -35,7 +35,7 @@ const transcriptSchema = z.strictObject({
   content: z.string().trim().min(1).max(16000),
 })
 const executionSchema = z.strictObject({
-  toolName: z.literal('get_order_details'),
+  toolName: z.enum(['get_order_details', 'cancel_order', 'transfer_to_human', 'unknown']),
   status: z.enum(['success', 'failure', 'cancelled']),
   durationMs: z.int().nonnegative().max(2147483647),
   args: z.record(z.string(), z.unknown()),
@@ -58,7 +58,9 @@ export type Order = {
   customer_id: string
   status: OrderStatus
   total_paise: number
-  ordered_at: Date
+  payment: string | null
+  delivery_note: string | null
+  ordered_at: Date | null
   cancelled_at: Date | null
   updated_at: Date
   created_at: Date
@@ -132,11 +134,17 @@ export function repositories(db: Pick<PoolClient, 'query'>) {
           await db.query<Order>('SELECT * FROM orders WHERE order_id=$1', [orderId.parse(id)])
         ).rows[0]
       },
-      async verified(id: string, last4: string) {
+      async verified(id: string, last4: string, lock = false) {
         if (!orderId.safeParse(id).success || !digits.safeParse(last4).success) return null
-        const { rows } = await db.query<Order>(
-          `SELECT o.* FROM orders o JOIN customers c ON c.id=o.customer_id
-          WHERE o.order_id=$1 AND c.phone_last4=$2`,
+        const { rows } = await db.query<
+          Order & {
+            version: string
+            customer_name: string
+            items: { name: string; quantity: number; price_paise: number }[]
+          }
+        >(
+          `SELECT o.*,o.xmin::text as version,c.name customer_name,(SELECT jsonb_agg(jsonb_build_object('name',p.name,'quantity',i.quantity,'price_paise',i.unit_price_paise) ORDER BY p.id) FROM order_items i JOIN products p ON p.id=i.product_id WHERE i.order_ref=o.id) items FROM orders o JOIN customers c ON c.id=o.customer_id
+          WHERE o.order_id=$1 AND c.phone_last4=$2 ${lock ? 'FOR UPDATE OF o FOR SHARE OF c' : ''}`,
           [id, last4],
         )
         return rows[0] ?? null
@@ -147,7 +155,7 @@ export function repositories(db: Pick<PoolClient, 'query'>) {
           `UPDATE orders SET status=$3,
           cancelled_at=CASE WHEN $3='Cancelled' THEN clock_timestamp() ELSE NULL END,
           updated_at=clock_timestamp()
-          WHERE order_id=$1 AND status=$2 AND status<>'Cancelled' AND status<>$3 RETURNING *`,
+          WHERE order_id=$1 AND status=$2 AND status<>'Cancelled' AND status<>$3 AND ($3<>'Cancelled' OR status='Processing') RETURNING *`,
           [orderId.parse(id), status.parse(expected), status.parse(next)],
         )
         return result.rows[0] ?? null

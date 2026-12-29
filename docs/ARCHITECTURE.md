@@ -51,7 +51,7 @@ Zod validates control and event envelopes in packages/shared. No PCM is encoded 
 | Server    | transcript                 | speaker, text and partial. Interim text replaces a draft. Committed text is assembled per speaker and turn.                                   |
 | Server    | first                      | Milliseconds from relay receipt of the endpoint frame to the first provider audio chunk, or null. Includes network, detection and generation. |
 | Server    | interrupt, generated, done | Clear playback, flush the generation tail and finish a turn respectively.                                                                     |
-| Server    | tool, notice, error        | Verification result, session notice or sanitized terminal failure. No tool arguments are echoed in these events.                              |
+| Server    | tool, notice, error        | Verification result, session notice or sanitized terminal failure. Verified views include order status or a simulated handoff.                |
 | Both      | Binary                     | Client sends 640 bytes every 20 ms. Server forwards PCM16 mono at 24 kHz in provider-sized chunks. Only the SDK boundary uses base64.         |
 
 ## Lifecycle and timing
@@ -64,11 +64,11 @@ The client uses performance.now and maps the output worklet clock through getOut
 
 No microphone recordings are persisted. Transcript data is in memory. Audio frames bypass React state and the meter updates via a ref. End, unmount, socket loss, provider failure and session limits release resources. The relay pings periodically, terminates stale peers and closes sessions on shutdown. Upload backlog over 16,000 bytes or relay backlog over 240,000 bytes ends the call. There is no automatic reconnect or paid fallback.
 
-The application is local and unauthenticated. Origin checks are browser protections, not caller identity. The mock verifies a synthetic pair against call-local evidence. Do not expose the server publicly.
+The application is local and unauthenticated. Origin checks are browser protections, not caller identity. The API checks synthetic customer evidence per connection before database access. Do not expose the server publicly.
 
 ## Phase 3 PostgreSQL boundary
 
-Neon Free in AWS Singapore replaces the planned Supabase project because the free-project limit was reached. Only the API workspace imports pg. The existing voice adapter continues to use its isolated mock. The following diagram describes the database layer available to future services.
+Neon Free in AWS Singapore replaces the planned Supabase project because the free-project limit was reached. Only the API workspace imports pg. The production voice adapter uses this pool for live tool actions.
 
 ```mermaid
 erDiagram
@@ -76,7 +76,7 @@ erDiagram
   ORDERS ||--o{ ORDER_ITEMS : contains
   PRODUCTS ||--o{ ORDER_ITEMS : identifies
   CALL_RECORDS ||--o{ TRANSCRIPTS : orders
-  CALL_RECORDS ||--o{ TOOL_EXECUTION_LOGS : records
+  CALL_RECORDS |o--o{ TOOL_EXECUTION_LOGS : records
   CUSTOMERS {
     text id PK
     text name
@@ -93,6 +93,9 @@ erDiagram
     text customer_id FK
     text status
     int total_paise
+    text payment
+    text delivery_note
+    boolean assessment_fixture
     timestamptz ordered_at
     timestamptz cancelled_at
   }
@@ -131,6 +134,11 @@ erDiagram
     text content
   }
   TOOL_EXECUTION_LOGS {
+    uuid session_id
+    uuid correlation_id UK
+    text outcome
+    text error_category
+    text handoff_reason
     uuid id PK
     uuid call_id FK
     text tool_name
@@ -147,19 +155,19 @@ Prices and line snapshots are integer paise. Order IDs are unique public referen
 
 Use transaction(async client => { const repo = repositories(client) ... }) in backend code. A checked-out client owns the transaction, including its local search path, statement and lock limits. This avoids reliance on persistent session state on a pooled endpoint. The application pool allows four clients per process, a 12-second acquisition timeout and 15-second idle expiry. Transient acquisition failures get one retry after 500 ms. In-flight writes are never replayed. A failed rollback discards the connection. API shutdown and CLI completion drain the pool.
 
-The db:migrate command takes a transaction-scoped advisory lock and creates the private aria schema and schema_migrations ledger. Contiguous numbered SQL files under apps/api/migrations run in order, together with their tracking rows. Changed history fails closed using SHA-256 checksums normalized for Windows line endings. Add new migrations instead of editing applied ones. No automatic resets or drops occur. The two files define business records and call storage respectively.
+The db:migrate command takes a transaction-scoped advisory lock and creates the private aria schema and schema_migrations ledger. Contiguous numbered SQL files under apps/api/migrations run in order, together with their tracking rows. Changed history fails closed using SHA-256 checksums normalized for Windows line endings. Add new migrations instead of editing applied ones. No automatic resets or drops occur. The first two migrations define business records and call storage. The third adds tool support.
 
-The db:seed command uses the same lock, a transaction and conflict-safe inserts. Existing customer, product, order and settings rows are never updated. Item rows are inserted only for newly created parent orders. Status changes use a single expected-status UPDATE and cannot reopen cancelled orders. This is a concurrency primitive, not a rule about who can cancel an order.
+The seed transaction takes the same advisory lock and locks the affected tables before examining old fixtures. Phase 5 describes the limited one-time replacement allowed for original demo rows.
 
 ### Access and failure handling
 
 The connection URL stays in the backend. The pool pins remote TLS to verify-full, preserves the Neon channel_binding parameter and enables node-postgres channel binding when offered. Only loopback test connections may explicitly disable TLS. The private schema and tables revoke PUBLIC access. No roles, grants to other users or provider-specific policies are added. Use a separate least-privileged runtime role before exposing business operations beyond this local assessment.
 
-SQL values are parameterized. The migration schema identifier is restricted to aria or a generated test name. Database errors are mapped to safe messages at command boundaries. No customer routes are registered. Verification requires an exact order and four-digit match and returns the same absence for mismatches. Tool metadata stores only boolean indicators for argument presence and verification. Neither raw payloads nor verification digits belong in logs. Transcript content and summaries can carry sensitive information. Recording them automatically requires a future approved privacy and retention design.
+SQL values are parameterized. The migration schema identifier is restricted to aria or a generated test name. Database errors are mapped to safe messages at command boundaries. No customer routes are registered. Verification requires an exact order and four-digit match and returns the same absence for mismatches. Sanitized JSON contains only boolean indicators for argument presence and verification. Neither raw payloads nor verification digits belong in logs. Transcript content and summaries can carry sensitive information. Recording them automatically requires a future approved privacy and retention design.
 
 ## Phase 4 intelligence boundary
 
-At setup, voice/gemini.ts builds a single instruction for the selected Live voice. The existing SDK configuration retains automatic language detection. There is no second agent, classifier request, transcript rewrite, database fetch or response buffer.
+At setup, voice/gemini.ts builds a single instruction for the selected Live voice. The existing SDK configuration retains automatic language detection. Session setup adds no second agent, classifier request, transcript rewrite, database fetch or response buffer.
 
 1. Security and the seven mandatory rules in intelligence/policies.ts take precedence.
 2. Verified business information and current backend results are the only source for order facts.
@@ -171,11 +179,11 @@ The server builder accepts one directive per line. Supported forms include “Us
 
 ### What code enforces
 
-Each connection owns a MockTools instance. Only get_order_details is declared outside preview. It accepts exactly two strings. The mock checks a narrow tracking vocabulary and the same ID and suffix in customer input transcription, never interim captions, model output or tool arguments alone. It handles deltas and split turns, bounds text to 512 characters per turn and consumes evidence on a request. Interruptions, cancelled requests and unrelated turns clear context. Three lookup attempts per call limit guessing. Unknown tools cannot run. Only a constant status or generic failure comes back. No customer records, prompt secrets or DB credentials are sent to Gemini as tool data.
+Each production connection owns a ToolSession and Verification instance. The original standalone mock now lives in test code. See Phase 5 below for the three available functions.
 
 Speech recognition can be wrong or arrive after a tool request. Unsupported phrasing, explicitly unfinished transcripts, missing digits and ambiguity fail closed. An omitted finished flag relies on the available non-interim text. Last-four matching is demo verification only. A caller who knows the pair can impersonate its owner. No authentication or cross-session attempt limit exists. Captions can contain spoken identifiers. Use synthetic data only. The prompt guides refusals, language, farewells and policy wording. Streamed audio is not independently checked, so prompt adherence and resistance to spoken injection require live evaluation.
 
-Phase 5 should reconcile assessment records first, then use orders.verified and return only allowlisted fields. For cancel_order, bind verification, current Processing status, ID readback and a subsequent explicit yes to the same order on the server. Invalidate confirmation on changes. The prerequisite predicate is tested in isolation. No confirmation state machine or mutation exists yet. Recheck eligibility atomically at write time. For transfer_to_human handle damage, human requests and uncovered support questions with a minimal verified summary. Never claim completion before a successful backend result.
+Only verified database results authorize protected output. Tool execution remains independent of model-generated claims.
 
 ### Voice observations
 
@@ -197,7 +205,7 @@ The browser owns the idle cycle. The one-second call clock checks a 15-second de
 
 ## Phase 4.2 verification
 
-The following supersedes the Phase 4.1 lookup timing and retry rules. The browser renders captions independently. Gemini input transcription events reach a per-connection MockTools instance. Interim captions can indicate progress but never provide evidence. The server merges non-interim fragments, accepts cumulative prefixes and separates completed sentences. The 512-character bound and 30-second expiry remain. Cancellation, interruption and disconnect discard pending work.
+The following supersedes the Phase 4.1 lookup timing and retry rules. The browser renders captions independently. Gemini input transcription events reach a per-connection Verification instance. Interim captions can indicate progress but never provide evidence. The server merges non-interim fragments, accepts cumulative prefixes and separates completed sentences. The 512-character bound and 30-second expiry remain. Cancellation, interruption and disconnect discard pending work.
 
 | State                | Meaning                                                                                                                          |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
@@ -214,3 +222,33 @@ An incomplete lookup may retain a single unambiguous field. An ambiguous prefix 
 A pending tool request resolves immediately on complete finalized evidence. Otherwise it gets a 450 ms quiet interval, refreshed by incoming transcription progress, with an absolute 1,200 ms cap. These are engineering bounds. A first event after the quiet deadline still needs a retry. At timeout unflagged non-interim text is checked strictly. Explicitly unfinished input cannot authorize a lookup. No delay is added to non-tool turns.
 
 Incomplete evidence produces verified false, no status and a fixed next code indicating intent clarification, ID restatement, a missing field or repetition. A mismatch has a generic failure, with no field hints. Development notices travel on the existing socket only. Times are relative to session setup, first evidence or lookup request as labelled. No new transcript storage or credential logging. Spoken replies remain model-generated. The gate can prevent a lookup but cannot force the wording of already streamed audio or erase prior speech from the model context.
+
+## Phase 5 live tools
+
+The official assessment specifies the functions and their behavior. The following JSON shapes are local choices. Gemini Live 3.12.0 SDK declarations in intelligence/executor.ts are disabled for previews. A separate ToolSession exists per connection. The adapter preserves the provider function name and ID in responses. Strict Zod objects reject unknown fields. No client control can call tools directly.
+
+| Function          | Arguments                                       | Contract                                                                                                                                                                                                                                                                                                      |
+| ----------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| get_order_details | order_id and phone_digits as strings            | Caller evidence must normalize to the same order and four digits. For tracking, lookup_success returns status, item names and quantities, prices and total in paise, payment and the assessment note. No phone, customer name, internal IDs or grant reaches the model.                                       |
+| cancel_order      | order_id as a string                            | Requires a pending verified cancellation and the next eligible yes. Never accepts a model confirmation flag. Only cancelled indicates a new committed change.                                                                                                                                                 |
+| transfer_to_human | reason equal to damaged, requested or uncovered | Caller evidence must support the category. Record one simulated handoff per session. A fixed summary and reason go to the screen. Attach customer and order only after an immediately relevant verified lookup, a compatible follow-up and another database check. Otherwise display unverified placeholders. |
+
+### Authorization and failure handling
+
+The Phase 4.2 evidence gate handles tracking and explicit cancellation preparation. The caller may supply credentials over several turns. Three attempts and a 30-second lifetime bound the evidence. Missing details yield verification_incomplete and a fixed next step. Invalid schema yields invalid_arguments. Unknown orders and wrong suffixes yield the same verification_failed. Model arguments never fill gaps in caller evidence.
+
+For a cancellation request, get_order_details checks current status. Only Processing yields confirmation_required. The session stores the exact verified pair, internal record reference and PostgreSQL row version in memory. The assistant must ask the order-specific cancellation question. The adapter checks its output transcription against constrained English, Hindi or Hinglish readbacks and the exact normalized ID. A separate final input transcription must contain an unambiguous affirmative answer within 30 seconds. The initial request, interim text, unspecified finality, a different order, added credentials, extra claims, an interruption or an unrelated turn cannot confirm. This tests transcript evidence. It cannot prove the caller actually heard the readback.
+
+The executor consumes consent once. A verified query locks the order for update and customer for share, rechecks both credentials, status, internal reference and row version and conditionally updates only Processing. Concurrent losers see already_cancelled or cancellation_not_allowed. A changed version requires fresh verification. Cancelled rows cannot be reopened by the repository. No lock spans a conversation. The audit and mutation commit together. Interruption detected before commit can roll back pending work. After commit begins the result may be uncertain. Recheck status before taking further action.
+
+Provider ID repeats, concurrent or bundled calls cannot execute multiple actions from one turn. Repeated IDs return duplicate without replaying protected output. Unsupported names are blocked. The adapter returns structured failures for interrupted, temporary_failure or unexpected_error. Acquisition alone can retry once. No uncertain writes are replayed. The browser receives a typed tool event with execution duration and the appropriate verified view. Model speech remains probabilistic.
+
+### Reconciliation and audit
+
+003_live_tools.sql extends status, payment and delivery data. Unknown order timestamps are nullable. The six synthetic notes are relative to the assessment scenario and do not advance with wall time. The combined wash and toner is a single line because there is only one specified value. Original 001 and 002 checksums remain intact.
+
+The seed inserts missing fixtures and replaces only exact original demo fingerprints, checking original timestamps, status, customer association, suffix, totals, product names, quantities and prices. Legacy order UUIDs survive. Original standalone catalog and customer rows remain untouched. A changed legacy row or key collision aborts the transaction for review. The assessment_fixture flag prevents future seeds from overwriting runtime changes. No startup migration, reset, or public write route exists.
+
+Tool execution uses the existing private log table. Legacy call-linked logs retain their foreign key. Session-linked rows require a server session UUID, unique execution correlation UUID and outcome. There are no placeholder call records. Logs record tool, timestamp, status, execution time through the business operation, sanitized presence and verification booleans, outcome, error category and optional simulated reason. They store no provider argument payload, phone suffix, raw transcript, name or order ID. The summary is derived from the recorded reason. Full latency including audit and commit appears in diagnostics. A database outage can prevent durable logging. A sanitized warning includes session and correlation IDs. Replays rejected before execution do not create another business audit row.
+
+The pool uses transaction-local timeouts and a validated schema path in one setup round trip. Integration tests use rollback for ordinary checks. A separate generated schema permits real transaction commits on independent connections, then is removed and checked in finally. Performance observations are in IMPLEMENTATION_PROGRESS.md.

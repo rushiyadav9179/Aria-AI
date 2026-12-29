@@ -4,6 +4,7 @@ import {
   type CallStatus,
   type Control,
   type Metrics,
+  type Handoff,
   type VoiceConnectionStatus,
   type VoiceSettings,
 } from '@aria/shared'
@@ -26,6 +27,8 @@ export interface View {
   clips: number
   rates: string
   queued: number
+  handoff?: Handoff
+  order?: { id: string; status: string }
   error?: string
 }
 export function initial(): View {
@@ -288,6 +291,15 @@ export class VoiceSession {
         else v.call = 'listening'
         break
       case 'tool':
+        if (event.outcome) {
+          v.order =
+            event.verified && event.order && event.status
+              ? { id: event.order, status: event.status }
+              : undefined
+          v.handoff = event.handoff
+          this.log(event.name + ' · ' + event.outcome + ' · ' + event.durationMs + ' ms')
+          break
+        }
         this.log(
           event.name +
             (event.verified

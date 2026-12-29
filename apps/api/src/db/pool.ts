@@ -72,13 +72,19 @@ export async function transaction<T>(
   work: (client: PoolClient) => Promise<T>,
   pool = database(),
   rollbackOnly = false,
+  onAcquired?: (ms: number) => void,
+  schema = 'aria',
 ) {
+  if (!/^(aria|aria_test_[a-f0-9]{32})$/.test(schema))
+    throw new MigrationError('Invalid schema name.')
+  const start = performance.now()
   const client = await acquire(pool)
   let discard = false
   try {
-    await client.query('BEGIN')
+    onAcquired?.(performance.now() - start)
+    // Keep setup to one round trip. Only a validated internal schema identifier is interpolated.
     await client.query(
-      "SET LOCAL lock_timeout = '8s'; SET LOCAL statement_timeout = '20s'; SET LOCAL search_path TO aria, pg_catalog, pg_temp",
+      `BEGIN; SET LOCAL lock_timeout = '8s'; SET LOCAL statement_timeout = '20s'; SET LOCAL search_path TO "${schema}", pg_catalog, pg_temp`,
     )
     const result = await work(client)
     await client.query(rollbackOnly ? 'ROLLBACK' : 'COMMIT')
