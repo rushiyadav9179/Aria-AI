@@ -65,6 +65,24 @@ The pool is lazy. A missing or malformed connection string fails database operat
 
 Keep leading zeros when entering verification digits. These are test records, not brand policies. Only ORD-103 is recognized by the current voice mock. No SQL-backed voice tool, cancellation workflow, settings editor or history UI is enabled. Calls do not automatically write to PostgreSQL.
 
+## Phase 4 intelligence
+
+One Gemini Live session uses the server-built prompt in apps/api/src/intelligence. All seven Aura rules come from section 5 of the assessment. See [policy coverage and dialogue checks](docs/REQUIREMENTS.md) and [security boundaries](docs/ARCHITECTURE.md). No extra inference, database query or audio buffer was added to the voice path.
+
+Ask “Track my order ORD-103” followed by “1177”. Only the synthetic lookup is active. Incomplete transcripts or unsupported phrasing may require a retry. No cancellation, refund, transfer or replacement is executed. The table above shows Phase 3 fixtures and differs from the assessment data. Do not use those rows to evaluate the final order scenarios.
+
+Existing tone controls remain live. Language, length and restricted custom instructions are server builder options only. The settings UI, persistence and full tool integration are pending. Use npm.cmd test for offline validation. Only try physical calls after checking free quota.
+
+### Phase 4.2 voice verification
+
+Automatic language selection is the default. To exercise a fixed manager preference for this process, set $env:ARIA_LANGUAGE = 'Hindi' in PowerShell before starting the API. English, Hinglish and auto are also valid. Return to auto before the multilingual tests. No manager UI or settings database read is required.
+
+For a tracking lookup, say “Track my order”, then “ORD103”, then “Phone number is 1177.” If Aria is unsure what you need, repeat the tracking request. For uncertain prefixes, spell the complete ID again. A bare yes never confirms a guessed ID. No more than three lookup attempts are allowed per call. Only ORD-103 is active.
+
+Start with $env:NODE_ENV = 'development' and npm.cmd run dev. In Technical diagnostics, read the Verification entries in order. Look for transcript arrival, detected intent, exact or ambiguous identification, missing evidence, state changes, lookup wait and outcome. These categorical messages omit caller text and credentials. The separate live transcript still contains customer speech. Use synthetic data only. See [Phase 4.2 retests](docs/REQUIREMENTS.md#phase-42-retest).
+
+After about 15 seconds of inactivity the browser checks in once. Continuing silence for about 15 more seconds after the check-in triggers a farewell and automatic disconnect. Muting counts as silence. New speech interrupts the notice. These are implementation defaults. Notices use local system voices where available and always appear in the transcript. A suitable installed voice is needed for audible notices. No additional AI request is sent.
+
 ## Manual voice checks
 
 Only run these checks with verified free quota. Use headphones in Chrome or Edge on the exact loopback URL above. The API connection badge checks HTTP health only. The voice indicator changes separately.

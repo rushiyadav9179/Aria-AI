@@ -162,7 +162,10 @@ it('keeps the prototype settings and requires both verification fields', () => {
   expect(liveConfig(start).realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs).toBe(
     400,
   )
-  expect(lookup({ order_id: 'ORD-103', phone_digits: '1177' }).status).toBe('Processing')
+  expect(lookup({ order_id: 'ORD-103', phone_digits: '1177' })).toEqual({
+    verified: true,
+    status: 'Processing',
+  })
   for (const args of [
     { order_id: 'ORD-103' },
     { phone_digits: '1177' },

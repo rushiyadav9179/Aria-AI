@@ -2,10 +2,12 @@ import { StrictMode } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, it, expect, vi } from 'vitest'
 import { VoiceAgent } from '../src/voice/VoiceAgent'
+import { VoiceSession, initial } from '../src/voice/session'
 import { Detector } from '../src/voice/detection'
 import type { Frame } from '../src/voice/audio'
 
 const audio = vi.hoisted(() => ({
+  bind: vi.fn(),
   mute: vi.fn(),
   clear: vi.fn(),
   close: vi.fn(),
@@ -15,7 +17,8 @@ const audio = vi.hoisted(() => ({
 }))
 vi.mock('../src/voice/audio', () => ({
   AudioEngine: class {
-    constructor() {
+    constructor(...callbacks: unknown[]) {
+      audio.bind(...callbacks)
       Object.assign(this, audio)
     }
   },
@@ -67,10 +70,16 @@ it('opens once under StrictMode, mutes, changes settings, interrupts, ends and r
     ws.event({ type: 'transcript', speaker: 'customer', text: 'Namaste', partial: true })
     ws.event(new ArrayBuffer(640))
     ws.event({ type: 'interrupt' })
+    ws.event({ type: 'interrupt' })
   })
   expect(screen.getByText('Namaste')).toBeTruthy()
   expect(audio.push).toHaveBeenCalledOnce()
   expect(audio.clear).toHaveBeenCalledOnce()
+  act(() => {
+    ws.event(new ArrayBuffer(640))
+    ws.event({ type: 'interrupt' })
+  })
+  expect(audio.clear).toHaveBeenCalledTimes(2)
   click('End Call')
   expect(ws.close).toHaveBeenCalledOnce()
   expect(audio.close).toHaveBeenCalledOnce()
@@ -104,4 +113,119 @@ it('tracks onset, end, clips and gaps across PCM blocks', () => {
   }
   expect(detector.clips).toBe(3)
   expect(detector.gaps).toBe(1)
+})
+it('keeps a late endpoint out of the next reply and clears only once on local speech plus provider confirmation', async () => {
+  vi.stubGlobal('WebSocket', Socket)
+  let view = initial()
+  const call = new VoiceSession(
+    'http://127.0.0.1:4000',
+    { voice: 'Kore', tone: 'Friendly', language: 'auto', speed: 1 },
+    (v) => (view = v),
+    vi.fn(),
+  )
+  await call.start(false)
+  const ws = Socket.current
+  ws.event({ type: 'status', connection: 'connected', call: 'listening' })
+  const [frame, play] = audio.bind.mock.lastCall! as [
+    (f: Frame, t: number) => void,
+    (at: number | null, q: number) => void,
+  ]
+  const sample = (seq: number, loud: boolean) =>
+    frame({ seq, pcm: new Int16Array(320).fill(loud ? 4000 : 0).buffer, at: 0, clips: 0 }, seq * 20)
+  for (let i = 1; i <= 3; i++) sample(i, true)
+  ws.event(new ArrayBuffer(640))
+  play(120, 0)
+  for (let i = 4; i <= 18; i++) sample(i, false)
+  expect(view.metrics.total).toBeNull()
+  expect(view.events).toContain('Playback began before local endpoint detection')
+  expect(
+    ws.send.mock.calls.some(([data]) => typeof data === 'string' && data.includes('endpoint')),
+  ).toBe(false)
+  for (let i = 19; i <= 21; i++) sample(i, true)
+  ws.event({ type: 'interrupt' })
+  expect(audio.clear).toHaveBeenCalledOnce()
+  expect(view.events.filter((e) => e.includes('playback'))).toHaveLength(1)
+  for (let i = 22; i <= 36; i++) sample(i, false)
+  ws.event(new ArrayBuffer(640))
+  play(900, 0)
+  expect(view.samples).toEqual([480])
+  call.close()
+})
+
+async function idleCall(preview = false) {
+  vi.stubGlobal('WebSocket', Socket)
+  let view = initial()
+  const call = new VoiceSession(
+    'http://127.0.0.1:4000',
+    { voice: 'Kore', tone: 'Friendly', language: 'auto', speed: 1 },
+    (v) => (view = v),
+    vi.fn(),
+  )
+  await call.start(preview)
+  const ws = Socket.current
+  ws.event({ type: 'status', connection: 'connected', call: 'listening' })
+  return { ws, call, view: () => view }
+}
+it('checks in once on silence, shows a farewell and cleans up without an AI control request', async () => {
+  vi.useFakeTimers()
+  try {
+    const { ws, view } = await idleCall()
+    vi.advanceTimersByTime(14000)
+    expect(view().lines).toHaveLength(0)
+    vi.advanceTimersByTime(15000)
+    expect(view().lines.map((line) => line.text)).toEqual(['Are you still there?'])
+    vi.advanceTimersByTime(1000)
+    expect(view().lines[1]?.text).toContain('Thank you')
+    vi.advanceTimersByTime(5000)
+    expect(view().call).toBe('ended')
+    expect(ws.send.mock.calls).toEqual([[JSON.stringify({ type: 'end' })]])
+    expect(audio.close).toHaveBeenCalledOnce()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+it('cancels local Hindi speech on microphone activity and suspends idle checks during playback', async () => {
+  vi.useFakeTimers()
+  try {
+    const cancel = vi.fn(),
+      speak = vi.fn()
+    vi.stubGlobal('speechSynthesis', {
+      cancel,
+      speak,
+      getVoices: () => [{ lang: 'hi-IN', localService: true }],
+    })
+    vi.stubGlobal('SpeechSynthesisUtterance', class {})
+    const { ws, call, view } = await idleCall()
+    ws.event({ type: 'transcript', speaker: 'customer', text: 'नमस्ते', partial: false })
+    vi.advanceTimersByTime(15000)
+    expect(speak).toHaveBeenCalledOnce()
+    expect(view().lines.at(-1)?.text).toContain('लाइन')
+    const frame = audio.bind.mock.lastCall![0]
+    for (let i = 1; i <= 18; i++)
+      frame(
+        { seq: i, pcm: new Int16Array(320).fill(i <= 3 ? 4000 : 0).buffer, at: 0, clips: 0 },
+        i * 20,
+      )
+    expect(cancel).toHaveBeenCalledOnce()
+    ws.event(new ArrayBuffer(640))
+    vi.advanceTimersByTime(35000)
+    expect(speak).toHaveBeenCalledOnce()
+    expect(ws.close).not.toHaveBeenCalled()
+    call.close()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+it('never checks in during preview or after manual close', async () => {
+  vi.useFakeTimers()
+  try {
+    const { call, view } = await idleCall(true)
+    vi.advanceTimersByTime(20000)
+    expect(view().lines).toHaveLength(0)
+    call.close()
+    vi.advanceTimersByTime(40000)
+    expect(view().lines).toHaveLength(0)
+  } finally {
+    vi.useRealTimers()
+  }
 })

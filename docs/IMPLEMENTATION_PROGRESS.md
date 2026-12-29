@@ -6,7 +6,7 @@ Checkpoint 1504414 contains the reference prototype. It captures 16 kHz mono PCM
 
 ## Proposed internal roadmap, Phases 0–14
 
-This is the team’s proposed sequence. Datastraw has not supplied an official roadmap. Phase 3 is the current stopping point. Phases 4–14 require approval.
+This is the team’s proposed sequence. Datastraw has not supplied an official roadmap. Phase 4.2 is the current stopping point. Phases 5–14 require approval.
 
 | Phase | Scope                                                                        | Status                               |
 | ----- | ---------------------------------------------------------------------------- | ------------------------------------ |
@@ -14,9 +14,9 @@ This is the team’s proposed sequence. Datastraw has not supplied an official r
 | 1     | Workspace foundation, typed contracts, shell, API health and offline tests   | Implemented                          |
 | 2     | Migrate the validated voice pipeline with regression comparisons             | Implemented, live validation pending |
 | 3     | PostgreSQL database and synthetic business data on Neon                      | Implemented and verified             |
-| 4     | Improve multilingual response consistency and transcript handling            | Proposed                             |
-| 5     | Review brand knowledge and policy boundaries                                 | Proposed                             |
-| 6     | Validate order verification and tool behavior                                | Proposed                             |
+| 4     | Aria intelligence, seven mandatory policies and guardrails                   | Implemented, live validation pending |
+| 5     | Database-backed order lookup, cancellation and human handoff                 | Proposed                             |
+| 6     | Manager settings UI and persistence                                          | Proposed                             |
 | 7     | Define data retention and persistence requirements                           | Proposed                             |
 | 8     | Implement approved storage contracts                                         | Proposed                             |
 | 9     | Develop call history                                                         | Proposed                             |
@@ -83,4 +83,34 @@ Starting checkpoint 7dd5a02. The candidate selected Neon Free in AWS Singapore b
 - npm run dev served HTTP 200 on /api/health. The WebSocket handshake reached the initial status without opening a provider. Chrome verified navigation at 375 px, connection failure and retry. A separate compiled browser run with synthetic microphone input and a mock provider handled two interrupted-conversation turns at 0.7×, preview, mute, unmute and reconnection. All three sessions closed. The measured 455 and 454 ms include mock timing only. Frame gaps and peak socket backlog were zero.
 - The prototype, web workspace, voice provider and shared contracts are unchanged. Source and compiled output scans found no configured credentials. No live Gemini calls or physical microphone checks were performed. The existing language, interruption, transcript timing and free quota questions remain open. All temporary validation services were stopped.
 
-See README.md for exact commands and sample orders. Phase 4 has not started.
+See README.md for exact commands and sample orders.
+
+## Phase 4 validation
+
+Starting checkpoint 1d2956f. Checked the original assessment and implemented the seven section 5 rules in one typed policy source. The existing Live adapter builds a prioritized prompt and keeps verification evidence per connection. No new dependencies, model calls, schema changes, migrations or seed edits. The read mock is the only enabled tool. See REQUIREMENTS.md for physical scripts and the assessment fixture mismatch to resolve before database-backed tools.
+
+- Offline validation passed 117 workspace tests (4 shared, 97 API and 16 web) plus 13 prototype tests. Initial checks identified an outdated result type assertion, a missing mocked turn boundary and an error joining spoken digit groups across commas. Fixed and reran. Tests verify instructions and server behavior, including the cancellation prerequisites, without executing an action or judging generated speech.
+- TypeScript, ESLint, formatting and production builds passed. Rollup retained the two existing warnings about Zod annotations. The configured secret scan found no matches in source or compiled output.
+- Neon db:check passed. db:test passed in an isolated schema with rollback confirmed.
+- The default web port was busy, so Chrome exercised the compiled client with isolated loopback ports 15173 and 14000 and a test-only API URL substitution. HTTP health returned 200. The muted synthetic microphone run with mock responses showed two turns at 0.7×, one provider interruption, zero frame gaps, zero peak backlog and 10 clipped samples. Mock timing was 462 and 467 ms. Mute, unmute, end, 375 px preview, reconnect and navigation cleanup ran. All three sessions closed and the temporary servers stopped.
+- No Gemini request, real microphone, audible playback, quota or live latency validation. Language switching, farewells, refusals, echo, false activations and transcription timing need physical verification. Use the README startup commands and REQUIREMENTS.md checklist only with verified free capacity. Phase 5 has not started.
+
+## Phase 4.1 corrective validation
+
+The candidate reported 12 of 16 physical tests passed (75%). Hindi delivery, valid and invalid tracking, and the ambiguous fragment failed. The actual replies and transcript timing were not captured. No inference about protected information disclosure is possible.
+
+- Before editing, both literal verification inputs produced the expected mock outcomes when transcription preceded lookup. Reversing delivery reproduced a false rejection for the valid case. This demonstrates an ordering defect without identifying the cause of the four physical observations.
+- Added bounded lookup waiting, spoken identifier normalization, evidence expiry, language priority and ambiguity instructions. Added one browser check-in followed by polite termination. The two 15-second intervals are implementation defaults. The assessment does not prescribe durations.
+- Type checking, lint, formatting and production build passed. Two existing Rollup warnings concern annotations in Zod. All 145 workspace tests passed (4 shared, 122 API, 19 web) plus 13 isolated prototype tests. This includes 28 new cases since Phase 4. Prompt assertions check configuration only.
+- Compiled Chrome smoke testing with a mock provider and muted synthetic capture on isolated loopback ports verified HTTP 200, two turns, one interruption, preview at 375 px, mute, unmute, end, reconnect, navigation and idle closure. One check-in and one farewell appeared. Four sessions opened and four closed. Mock timing was 473 and 466 ms with zero frame gaps, zero peak backlog and ten clipped samples. These numbers do not measure Gemini.
+- No live inference or acoustic checks were run. The original 12 passes and four failures need physical regression testing with captured observations. See the Phase 4.1 retest in REQUIREMENTS.md. No database changes or Phase 5 work.
+
+## Phase 4.2 verification and recognition
+
+The candidate reported passing Hindi, fresh invalid verification and both silence cases in 4.1. Valid lookup, invalid verification in the same call, spoken English and Hindi identifiers, unclear input and the regression group failed. The same-call invalid reply and individual regression details are unavailable. No disclosure was established.
+
+- Before editing the implementation, 5 of 8 new replay tests failed. Four variants including the exact initial transcript were rejected without distinguishing uncertain identifiers. A failed attempt erased even explicit tracking intent. An ordinary three-turn lookup with prior intent passed. The original noisy transcript lacks a tracking verb, so an exact restatement of the request remains necessary if tracking was never established.
+- The new gate keeps retry intent separately from credentials, recognizes ambiguous prefixes, requires an explicit full ID and denies requests based on tool arguments alone. The SDK adapter distinguishes incomplete evidence from a mismatch. One simulated final fragment arrived at 670 ms after progress at 370 ms. The old fixed 450 ms deadline could not cover that sequence. There is no measured physical delay for the reported failures.
+- All eight initial replay cases now pass. Final offline counts were 4 shared, 171 API, 19 web and 13 prototype, or 207 total. Typecheck, ESLint, Prettier and build passed. Rollup reported the existing two Zod annotation warnings.
+- On alternate loopback ports Chrome used a muted synthetic microphone and injected mock provider with the compiled verification logic. HTTP health was 200. The display showed an ambiguous identifier, incomplete lookup and later verified result after explicit tracking and corrected fields. The diagnostic text omitted raw identifiers, suffix and protected status. One interruption, mute, unmute, 375 px preview, reconnect and navigation cleanup ran. Three sessions opened and stopped. This test used synthetic captions and did not evaluate recognition or audible replies.
+- No live Gemini calls, dependencies, database changes, automatic commits, pushes or Phase 5 work. See REQUIREMENTS.md for the physical retest and README.md for the development trace. Spoken behavior and the unrecorded regressions remain open.

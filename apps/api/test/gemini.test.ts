@@ -57,11 +57,19 @@ it('adapts Gemini Live configuration, audio, transcript events, control notes an
       interimInputTranscription: { text: 'Hi' },
       inputTranscription: { text: 'Hi Aria' },
       outputTranscription: { text: 'Hello' },
+      turnComplete: true,
       modelTurn: {
         parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: pcm.toString('base64') } }],
       },
     },
   })
+  receive({
+    serverContent: {
+      inputTranscription: { text: 'Track my order ORD-103', finished: true },
+      turnComplete: true,
+    },
+  })
+  receive({ serverContent: { inputTranscription: { text: '1177', finished: true } } })
   receive({
     toolCall: {
       functionCalls: [
@@ -70,7 +78,8 @@ it('adapts Gemini Live configuration, audio, transcript events, control notes an
     },
   })
   receive({ serverContent: { interrupted: true, turnComplete: true } })
-  await vi.waitFor(() => expect(emit).toHaveBeenCalledWith({ type: 'done' }))
+  await vi.waitFor(() => expect(emit).toHaveBeenCalledWith({ type: 'interrupt' }))
+  expect(emit).toHaveBeenCalledWith({ type: 'done' })
   expect(emit).toHaveBeenCalledWith({ type: 'ready' })
   expect(emit).toHaveBeenCalledWith({
     type: 'transcript',
@@ -91,7 +100,246 @@ it('adapts Gemini Live configuration, audio, transcript events, control notes an
       { id: '1', name: 'get_order_details', response: { verified: true, status: 'Processing' } },
     ],
   })
+  receive({
+    serverContent: {
+      interimInputTranscription: { text: 'Track ORD-103 1177' },
+      outputTranscription: { text: 'Verified' },
+    },
+  })
+  receive({
+    toolCall: {
+      functionCalls: [
+        { id: '2', name: 'get_order_details', args: { order_id: 'ORD-103', phone_digits: '1177' } },
+      ],
+    },
+  })
+  await vi.waitFor(() =>
+    expect(mock.sendToolResponse).toHaveBeenLastCalledWith({
+      functionResponses: [
+        {
+          id: '2',
+          name: 'get_order_details',
+          response: { verified: false, error: 'Verification incomplete', next: 'repeat_request' },
+        },
+      ],
+    }),
+  )
   session.close()
   expect(mock.close).toHaveBeenCalledOnce()
   expect(fail).not.toHaveBeenCalled()
+})
+
+async function timingSession(mode = 'development') {
+  const events = vi.fn()
+  mock.sendToolResponse.mockClear()
+  let callbacks!: LiveConnectParameters['callbacks']
+  mock.connect.mockImplementation(async (params: LiveConnectParameters) => {
+    callbacks = params.callbacks
+    return mock
+  })
+  const session = await openGemini(
+    parseEnv({ GEMINI_API_KEY: 'test-only', ARIA_LANGUAGE: 'Hindi', NODE_ENV: mode }),
+    { type: 'start', voice: 'Kore', tone: 'Friendly', preview: false },
+    events,
+    vi.fn(),
+  )
+  const receive = async (m: Partial<LiveServerMessage>) => {
+    callbacks.onmessage(m as LiveServerMessage)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  }
+  return {
+    session,
+    events,
+    receive,
+    input: (text: string, finished?: boolean) =>
+      receive({ serverContent: { inputTranscription: { text, finished } } }),
+    request: (digits = '1177') =>
+      receive({
+        toolCall: {
+          functionCalls: [
+            {
+              id: 'a',
+              name: 'get_order_details',
+              args: { order_id: 'ORD-103', phone_digits: digits },
+            },
+          ],
+        },
+      }),
+    result: () => mock.sendToolResponse.mock.lastCall?.[0].functionResponses[0].response,
+  }
+}
+it('waits for a late final transcription, honors the configured language and rejects a subsequent mismatch', async () => {
+  const { session, input, receive, request, result } = await timingSession()
+  expect(mock.connect.mock.lastCall?.[0].config.systemInstruction).toContain(
+    'Reply in natural Hindi',
+  )
+  await request()
+  await input('Track ORD-103. My phone digits are 11', false)
+  expect(result()).toBeUndefined()
+  await input('77.', true)
+  expect(result()).toEqual({ verified: true, status: 'Processing' })
+  await receive({ serverContent: { turnComplete: true } })
+  await input('Track ORD-103. My phone digits are 9999.', true)
+  await request('9999')
+  expect(result()).toEqual({ verified: false, error: 'Verification failed' })
+  session.close()
+})
+it.each([
+  'unfinished',
+  'missing',
+  'unflagged',
+  'interrupt',
+  'cancel',
+  'close',
+  'boundary',
+] as const)('handles %s evidence at a tool deadline', async (mode) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const { session, input, request, receive, result } = await timingSession()
+    if (mode !== 'missing')
+      await input(
+        'Track ORD-103. My phone digits are 1177.',
+        mode === 'unflagged' ? undefined : false,
+      )
+    await request()
+    expect(result()).toBeUndefined()
+    if (mode === 'interrupt') await receive({ serverContent: { interrupted: true } })
+    if (mode === 'boundary') await receive({ serverContent: { turnComplete: true } })
+    if (mode === 'cancel') await receive({ toolCallCancellation: { ids: ['a'] } })
+    if (mode === 'close') session.close()
+    vi.advanceTimersByTime(500)
+    if (['close', 'interrupt', 'cancel'].includes(mode)) expect(result()).toBeUndefined()
+    else if (mode === 'unflagged')
+      expect(result()).toEqual({ verified: true, status: 'Processing' })
+    else
+      expect(result()).toEqual({
+        verified: false,
+        error: 'Verification incomplete',
+        next: 'repeat_request',
+      })
+    if (mode === 'missing') {
+      await input('Track ORD-103 1177', true)
+      await receive({ serverContent: { turnComplete: true } })
+      await request()
+      vi.advanceTimersByTime(500)
+      expect(result()).toEqual({
+        verified: false,
+        error: 'Verification incomplete',
+        next: 'repeat_request',
+      })
+    }
+    session.close()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+it('waits across separately transcribed sentences without consuming the first segment', async () => {
+  const { session, input, request, result } = await timingSession()
+  await input('Track ORD-103', true)
+  await request()
+  expect(result()).toBeUndefined()
+  await input('My phone digits are 1177.', true)
+  expect(result()).toEqual({ verified: true, status: 'Processing' })
+  session.close()
+})
+it('uses new input events to settle beyond 450 ms without waiting out the cap', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+  try {
+    const { session, input, request, result, events } = await timingSession()
+    await request()
+    vi.advanceTimersByTime(370)
+    await input('Track O R D 1 0 3. My phone digits are ', false)
+    vi.advanceTimersByTime(300)
+    expect(result()).toBeUndefined()
+    await input('1 1 7 7', true)
+    expect(result()).toEqual({ verified: true, status: 'Processing' })
+    const notices = events.mock.calls
+      .map(([event]) => event.message)
+      .filter(Boolean)
+      .join(' ')
+    expect(notices).toContain('lookup waited 670 ms')
+    expect(notices).not.toMatch(/phone digits|1177|Processing|O R D/)
+    session.close()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+it('bounds a stream of unfinished fragments and does not leak data into the result', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+  try {
+    const { session, request, input, result } = await timingSession()
+    await request()
+    for (const part of ['Track', ' ORD103', ' 1177']) {
+      vi.advanceTimersByTime(350)
+      await input(part, false)
+    }
+    vi.advanceTimersByTime(150)
+    expect(result()).toEqual({
+      verified: false,
+      error: 'Verification incomplete',
+      next: 'repeat_request',
+    })
+    session.close()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+it.each([
+  ['My order… um… obrigado?', 'clarify_intent'],
+  ['p o r d 1 0 3 my phone number digits are 1 1 7 7', 'confirm_identifier_and_intent'],
+  ['Track ORD103', 'ask_last_four'],
+  ['Track my order', 'ask_order_id'],
+])(
+  'returns limited guidance for missing evidence and suppresses production traces %#',
+  async (text, next) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const { session, request, input, result, events } = await timingSession('production')
+      await input(text!, true)
+      await request()
+      vi.advanceTimersByTime(450)
+      expect(result()).toEqual({ verified: false, error: 'Verification incomplete', next })
+      expect(events.mock.calls.some(([event]) => event.type === 'notice')).toBe(false)
+      session.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  },
+)
+
+it('keeps tracking across an ambiguous tool result and consumes the corrected evidence only once', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const { session, input, receive, request, result, events } = await timingSession()
+    const done = () => receive({ serverContent: { turnComplete: true } })
+    await input('Track my order.', true)
+    await done()
+    await input('p o r d 1 0 3 my phone number digits are 1 1 7 7', true)
+    await request()
+    vi.advanceTimersByTime(450)
+    expect(result()).toEqual({
+      verified: false,
+      error: 'Verification incomplete',
+      next: 'confirm_identifier_and_intent',
+    })
+    expect(events).toHaveBeenCalledWith({
+      type: 'tool',
+      name: 'get_order_details',
+      verified: false,
+      incomplete: true,
+    })
+    await done()
+    await input('ORD103', true)
+    await done()
+    await input('Phone number is 1177.', true)
+    await request()
+    expect(result()).toEqual({ verified: true, status: 'Processing' })
+    await done()
+    await input('Track ORD103 my phone digits are 9999', true)
+    await request()
+    expect(result()).toEqual({ verified: false, error: 'Verification failed' })
+    session.close()
+  } finally {
+    vi.useRealTimers()
+  }
 })

@@ -8,6 +8,10 @@ import {
   type Session,
 } from '@google/genai'
 import type { Start, SupportedTone, VoiceEvent } from '@aria/shared'
+import { buildSystemPrompt } from '../intelligence/prompt.js'
+import { styles, type Preferences } from '../intelligence/preferences.js'
+import { lookupName, MockTools } from '../intelligence/tools.js'
+export { lookup } from '../intelligence/tools.js'
 import type { Config } from '../env.js'
 
 export interface LiveSession {
@@ -25,14 +29,10 @@ export type OpenSession = (
   fail: (reason: unknown) => void,
 ) => Promise<LiveSession>
 
-const styles = {
-  Friendly: 'Use conversational wording and a light, welcoming voice.',
-  Formal: 'Use precise, courteous full sentences without contractions or casual phrases.',
-  Empathetic: 'Begin by acknowledging the customer’s concern, then give the answer gently.',
-}
 const tool = {
-  name: 'get_order_details',
-  description: 'Look up an order only after the caller provides its ID and last four phone digits.',
+  name: lookupName,
+  description:
+    'Track the caller’s own order only with a caller-supplied ID and last four phone digits. Never for returns, refunds or cancellation.',
   parameters: {
     type: Type.OBJECT,
     properties: {
@@ -45,12 +45,6 @@ const tool = {
     required: ['order_id', 'phone_digits'],
   },
 }
-export function lookup({ order_id, phone_digits }: Record<string, unknown> = {}) {
-  return order_id === 'ORD-103' && phone_digits === '1177'
-    ? { verified: true, status: 'Processing' }
-    : { verified: false, error: 'Verification failed' }
-}
-
 export function providerError(error: unknown) {
   const detail = error instanceof Error ? error.message : String(error)
   if (/429|quota|exhausted|rate.limit/i.test(detail))
@@ -61,7 +55,10 @@ export function providerError(error: unknown) {
     return 'Gemini model unavailable. Check GEMINI_LIVE_MODEL on the server.'
   return 'Gemini Live connection failed. Check your network and try again.'
 }
-export function liveConfig({ voice, tone }: Start): LiveConnectConfig {
+export function liveConfig(
+  { voice, tone, preview }: Start,
+  preferences: Omit<Preferences, 'tone'> = {},
+): LiveConnectConfig {
   return {
     realtimeInputConfig: {
       automaticActivityDetection: {
@@ -75,33 +72,117 @@ export function liveConfig({ voice, tone }: Start): LiveConnectConfig {
     speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
     inputAudioTranscription: {},
     outputAudioTranscription: {},
-    tools: [{ functionDeclarations: [tool] }],
-    systemInstruction: `You are Aria, a warm, professional Aura Skincare customer support representative.
-Reply briefly in the customer's current language: English, Hindi or conversational Hinglish. For Hindi questions, answer in natural Hindi with Hindi vocabulary, not mixed English. Switch languages immediately when the caller does. Initial style (${tone}): ${styles[tone]}
-The latest style update overrides this initial style from the next reply onward. Never mention style or output labels.
-Shipping is free from ₹499 inclusive, otherwise ₹50. Delivery takes 3–5 business days.
-Whenever discussing returns, explicitly state ALL conditions even if the customer mentioned some: within seven days, unopened, unused, in original packaging.
-Give only the requested fact in one short sentence. Do not upsell, suggest extra items or ask unrelated follow-ups. These are the only known policies. Never guess other policies or order information.
-For a policy question never request personal information or do an order lookup. For Hinglish return questions say exactly: "Saat din ke andar return ho sakta hai agar product unopened aur unused hai aur original packaging mein hai."
-Only for a specific order status lookup ask for any missing order ID and last four phone digits. Never ask for a full phone number. Never guess either.
-Call get_order_details with both and only reveal status on verified success. On failure ask to check both, without hints.`,
+    tools: preview ? [] : [{ functionDeclarations: [tool] }],
+    systemInstruction: buildSystemPrompt({ ...preferences, tone }),
   }
+}
+
+const clarification: Partial<Record<NonNullable<MockTools['reason']>, string>> = {
+  intent: 'clarify_intent',
+  ambiguous: 'confirm_identifier_and_intent',
+  identifier: 'ask_order_id',
+  suffix: 'ask_last_four',
+  incomplete: 'repeat_request',
+  expired: 'repeat_request',
+  limit: 'stop_verification',
 }
 
 export const openGemini: OpenSession = async (config, start, emit, fail) => {
   if (!config.GEMINI_API_KEY) throw Error('Missing API key')
   const ai = new GoogleGenAI({ apiVersion: 'v1beta', apiKey: config.GEMINI_API_KEY })
   let stopped = false
+  const startAt = performance.now()
+  const trace =
+    config.NODE_ENV === 'development'
+      ? (category: string) =>
+          emit({
+            type: 'notice',
+            message:
+              'Verification +' + Math.round(performance.now() - startAt) + ' ms · ' + category,
+          })
+      : undefined
+  const tools = new MockTools(trace)
 
+  // Live transcripts and function calls are independently delivered. Never
+  // block the audio callback or use interim captions to satisfy a lookup.
+  type Call = { name?: string; id?: string; args?: Record<string, unknown> }
+  let pending: Call | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let consumed = false
+  let requestedAt = 0
+  function armDeadline() {
+    clearTimeout(timer)
+    // Allow late fragments a fresh quiet interval, but cap the entire lookup.
+    const remaining = 1200 - (performance.now() - requestedAt)
+    timer = setTimeout(
+      () => {
+        try {
+          trace?.('deadline · ' + (tools.hasText ? 'evaluate' : 'missing transcript'))
+          resolveLookup(!tools.hasText)
+        } catch (error) {
+          fail(error)
+        }
+      },
+      Math.max(0, Math.min(450, remaining)),
+    )
+  }
+  function clearPending() {
+    clearTimeout(timer)
+    pending = undefined
+    tools.reset()
+  }
+  function respond({ name, id, args }: Call, reject = false) {
+    const result = tools.invoke(start.preview ? undefined : name, reject ? undefined : args)
+    const next = tools.reason && clarification[tools.reason]
+    const incomplete = !!next && next !== 'stop_verification'
+    const response =
+      next && name === lookupName && !result.verified
+        ? {
+            verified: false,
+            error: incomplete ? 'Verification incomplete' : 'Verification failed',
+            next,
+          }
+        : result
+    session.sendToolResponse({ functionResponses: [{ id, name, response }] })
+    if (name === tool.name)
+      emit({ type: 'tool', name: lookupName, verified: result.verified, incomplete })
+  }
+  function resolveLookup(reject = false) {
+    if (!pending || stopped) return
+    const call = pending
+    pending = undefined
+    clearTimeout(timer)
+    consumed = true
+    trace?.('lookup waited ' + Math.round(performance.now() - requestedAt) + ' ms')
+    respond(call, reject)
+  }
   function message(m: LiveServerMessage) {
     if (stopped) return
     try {
       if (m.setupComplete) emit({ type: 'ready' })
       if (m.goAway) emit({ type: 'notice', message: 'Provider session ending soon.' })
-      if (m.toolCallCancellation) emit({ type: 'notice', message: 'Tool request cancelled.' })
+      if (m.toolCallCancellation) {
+        clearPending()
+        consumed = false
+        emit({ type: 'notice', message: 'Tool request cancelled.' })
+      }
       const c = m.serverContent
-      if (c?.interrupted) emit({ type: 'interrupt' })
+      if (c?.interrupted) {
+        clearPending()
+        consumed = false
+        emit({ type: 'interrupt' })
+      }
+      if (c?.inputTranscription && consumed) trace?.('transcript ignored after tool result')
+      if (c?.inputTranscription && !consumed) {
+        tools.input(c.inputTranscription.text ?? '', c.inputTranscription.finished)
+        if (pending && tools.finalized) resolveLookup()
+        else if (pending && c.inputTranscription.text) armDeadline()
+      }
       const interim = c?.interimInputTranscription?.text
+      if (interim) {
+        trace?.('transcript interim ignored')
+        if (pending) armDeadline()
+      }
       if (interim) emit({ type: 'transcript', speaker: 'customer', partial: true, text: interim })
       if (c?.inputTranscription?.text)
         emit({
@@ -121,22 +202,41 @@ export const openGemini: OpenSession = async (config, start, emit, fail) => {
         if (inlineData?.mimeType?.startsWith('audio/pcm') && inlineData.data)
           emit(Buffer.from(inlineData.data, 'base64'))
       }
-      for (const { name, id, args } of m.toolCall?.functionCalls ?? []) {
-        const result =
-          name === tool.name ? lookup(args) : { verified: false, error: 'Unsupported tool' }
-        session.sendToolResponse({ functionResponses: [{ id, name, response: result }] })
-        if (name === tool.name)
-          emit({ type: 'tool', name: 'get_order_details', verified: result.verified })
+      const calls = m.toolCall?.functionCalls ?? []
+      for (const call of calls) {
+        if (m.toolCallCancellation?.ids?.includes(call.id ?? '') || c?.interrupted) continue
+        if (
+          start.preview ||
+          consumed ||
+          pending ||
+          calls.length !== 1 ||
+          call.name !== lookupName
+        ) {
+          resolveLookup(true)
+          consumed = true
+          respond(call, true)
+          continue
+        }
+        pending = call
+        requestedAt = performance.now()
+        trace?.('lookup requested')
+        if (tools.finalized) resolveLookup()
+        else armDeadline()
       }
       if (c?.generationComplete) emit({ type: 'generated' })
-      if (c?.turnComplete) emit({ type: 'done' })
+      if (c?.turnComplete) {
+        resolveLookup(true)
+        tools.endTurn()
+        consumed = false
+        emit({ type: 'done' })
+      }
     } catch (e) {
       fail(e)
     }
   }
   const session: Session = await ai.live.connect({
     model: config.GEMINI_LIVE_MODEL,
-    config: liveConfig(start),
+    config: liveConfig(start, { language: config.ARIA_LANGUAGE }),
     callbacks: {
       onmessage: (m) => setImmediate(() => message(m)),
       onerror: (e) => {
@@ -175,6 +275,7 @@ export const openGemini: OpenSession = async (config, start, emit, fail) => {
       }),
     close() {
       stopped = true
+      clearPending()
       session.close()
     },
   }

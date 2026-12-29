@@ -84,7 +84,12 @@ export function attachVoice(server: Server, config: Config, open: OpenSession = 
       if (!live || !setup || closed || ready) return
       ready = true
       clearTimeout(setupTimeout)
-      send({ type: 'status', connection: 'connected', call: preview ? 'thinking' : 'listening' })
+      send({
+        type: 'status',
+        connection: 'connected',
+        call: preview ? 'thinking' : 'listening',
+        language: config.ARIA_LANGUAGE === 'auto' ? undefined : config.ARIA_LANGUAGE,
+      })
       if (preview) live.preview()
     }
     function emit(event: ProviderEvent) {

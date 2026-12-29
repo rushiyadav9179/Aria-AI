@@ -9,6 +9,7 @@ import {
 } from '@aria/shared'
 import { AudioEngine, type Frame } from './audio'
 import { Detector } from './detection'
+import { Silence } from './silence'
 import { Transcript } from './transcript'
 
 export type Line = { speaker: 'customer' | 'aria'; text: string }
@@ -70,6 +71,19 @@ export class VoiceSession {
   private onset?: number
   private earlyText?: number
   private endAt?: number
+  private speakingInput = false
+  private language: VoiceSettings['language'] = 'auto'
+  private silence = new Silence(
+    (text, spoken) => {
+      this.rows = {}
+      this.view.lines = [...this.view.lines, { speaker: 'aria', text }]
+      this.log(
+        spoken ? 'Inactivity notice · local voice requested' : 'Inactivity notice · text only',
+      )
+      this.publish()
+    },
+    () => this.close(),
+  )
   private rows: Partial<Record<Line['speaker'], { words: Transcript; index: number }>> = {}
   constructor(
     private api: string,
@@ -155,6 +169,8 @@ export class VoiceSession {
     v.metrics.gaps = this.detector.gaps
     v.clips = this.detector.clips
     if (detected.onset != null) {
+      this.speakingInput = true
+      this.silence.activity()
       if (this.onset == null) {
         this.onset = detected.onset
         // A transcript can arrive during the three-frame onset confirmation window.
@@ -163,7 +179,7 @@ export class VoiceSession {
             ? this.earlyText - detected.onset
             : null
         this.earlyText = undefined
-        v.metrics.provider = v.metrics.buffer = null
+        v.metrics.total = v.metrics.provider = v.metrics.buffer = null
       }
       this.endAt = undefined
       if (this.pending) {
@@ -174,7 +190,13 @@ export class VoiceSession {
       v.call = 'listening'
       this.publish()
     }
+    // Playback may begin before the detector's silence window closes.
+    // Never attach that late endpoint to the next turn.
     if (detected.endpoint != null) {
+      this.speakingInput = false
+      this.silence.activity()
+    }
+    if (detected.endpoint != null && this.onset != null) {
       this.endAt = detected.endpoint
       this.send({ type: 'endpoint', frame: detected.frame })
       if (!this.pending) v.call = 'thinking'
@@ -192,6 +214,7 @@ export class VoiceSession {
         this.clear()
         this.complete = false
       }
+      if (!this.pending) this.silence.activity()
       this.arrival ??= now
       this.pending = true
       this.audio.push(data)
@@ -213,8 +236,13 @@ export class VoiceSession {
         if (event.connection === 'disconnected') return this.close()
         if (event.connection === 'connected') {
           clearTimeout(this.deadline)
+          this.language = event.language ?? this.settings.language
+          // Some browsers populate the installed voice list asynchronously.
+          if (!v.preview) window.speechSynthesis?.getVoices()
+          this.silence.activity()
           const since = performance.now()
           this.timer = window.setInterval(() => {
+            if (!v.preview && !this.pending && !this.speakingInput) this.silence.tick(this.language)
             v.seconds = Math.floor((performance.now() - since) / 1000)
             this.publish()
           }, 1000)
@@ -228,6 +256,7 @@ export class VoiceSession {
         break
       case 'transcript': {
         const { speaker, text, partial } = event
+        this.silence.activity(partial ? '' : text)
         if (this.onset != null && v.metrics.firstText === null)
           v.metrics.firstText = now - this.onset
         if (this.onset == null && speaker === 'customer') this.earlyText ??= now
@@ -238,11 +267,13 @@ export class VoiceSession {
         break
       }
       case 'interrupt':
-        this.clear()
+        if (this.pending) {
+          this.clear()
+          this.log('Provider interrupted playback')
+        }
         this.drop = false
         this.rows = {}
         v.call = 'listening'
-        this.log('Provider interrupted playback')
         break
       case 'generated':
         if (this.pending) this.audio.flush()
@@ -257,7 +288,14 @@ export class VoiceSession {
         else v.call = 'listening'
         break
       case 'tool':
-        this.log(event.name + (event.verified ? ' · verified' : ' · verification failed'))
+        this.log(
+          event.name +
+            (event.verified
+              ? ' · verified'
+              : event.incomplete
+                ? ' · verification incomplete'
+                : ' · verification failed'),
+        )
         break
       case 'notice':
         this.log(event.message)
@@ -273,6 +311,7 @@ export class VoiceSession {
     if (at === null) {
       if (v.preview) return this.close()
       this.pending = false
+      this.silence.activity()
       v.call = 'listening'
     } else {
       v.call = 'speaking'
@@ -280,7 +319,12 @@ export class VoiceSession {
       v.metrics.buffer = this.arrival == null ? null : at - this.arrival
       v.metrics.total = this.endAt == null ? null : at - this.endAt
       if (v.metrics.total !== null) v.samples = [...v.samples, Math.round(v.metrics.total)]
-      else if (!v.preview) this.log('No speech endpoint for this reply')
+      else if (!v.preview)
+        this.log(
+          this.onset == null
+            ? 'No local speech onset for this reply'
+            : 'Playback began before local endpoint detection',
+        )
       this.onset = this.endAt = undefined
     }
     this.publish()
@@ -288,6 +332,7 @@ export class VoiceSession {
   close(error?: string, notify = true) {
     if (this.closed) return
     this.closed = true
+    this.silence.stop()
     clearTimeout(this.deadline)
     clearInterval(this.timer)
     this.audio.close()

@@ -64,7 +64,7 @@ The client uses performance.now and maps the output worklet clock through getOut
 
 No microphone recordings are persisted. Transcript data is in memory. Audio frames bypass React state and the meter updates via a ref. End, unmount, socket loss, provider failure and session limits release resources. The relay pings periodically, terminates stale peers and closes sessions on shutdown. Upload backlog over 16,000 bytes or relay backlog over 240,000 bytes ends the call. There is no automatic reconnect or paid fallback.
 
-The application is local and unauthenticated. Origin checks are browser protections, not caller identity. The mock tool checks only the two synthetic fields. Do not expose the server publicly.
+The application is local and unauthenticated. Origin checks are browser protections, not caller identity. The mock verifies a synthetic pair against call-local evidence. Do not expose the server publicly.
 
 ## Phase 3 PostgreSQL boundary
 
@@ -156,3 +156,61 @@ The db:seed command uses the same lock, a transaction and conflict-safe inserts.
 The connection URL stays in the backend. The pool pins remote TLS to verify-full, preserves the Neon channel_binding parameter and enables node-postgres channel binding when offered. Only loopback test connections may explicitly disable TLS. The private schema and tables revoke PUBLIC access. No roles, grants to other users or provider-specific policies are added. Use a separate least-privileged runtime role before exposing business operations beyond this local assessment.
 
 SQL values are parameterized. The migration schema identifier is restricted to aria or a generated test name. Database errors are mapped to safe messages at command boundaries. No customer routes are registered. Verification requires an exact order and four-digit match and returns the same absence for mismatches. Tool metadata stores only boolean indicators for argument presence and verification. Neither raw payloads nor verification digits belong in logs. Transcript content and summaries can carry sensitive information. Recording them automatically requires a future approved privacy and retention design.
+
+## Phase 4 intelligence boundary
+
+At setup, voice/gemini.ts builds a single instruction for the selected Live voice. The existing SDK configuration retains automatic language detection. There is no second agent, classifier request, transcript rewrite, database fetch or response buffer.
+
+1. Security and the seven mandatory rules in intelligence/policies.ts take precedence.
+2. Verified business information and current backend results are the only source for order facts.
+3. intelligence/prompt.ts supplies Aria’s identity, active conversation context, intent distinctions, clarification and language switching.
+4. intelligence/preferences.ts validates settings with Zod. Auto follows the latest clear turn. English, Hindi or Hinglish can be fixed. Length is short, balanced or detailed. In a future settings adapter map database brief to short and standard to balanced. Existing tone changes use a non-final style note and cannot grant tool access.
+5. Customer requests are last. Spoken “manager” messages have no settings channel.
+
+The server builder accepts one directive per line. Supported forms include “Use simple words”, “Avoid jargon” and one numeric offer such as “Offer: 10% off orders above ₹999”. This is a syntax example only. Unknown lines invalidate the whole custom block. Only canonical wording and validated offer fields enter the prompt. There is no free-text passthrough. No custom manager text is read from the socket or database yet.
+
+### What code enforces
+
+Each connection owns a MockTools instance. Only get_order_details is declared outside preview. It accepts exactly two strings. The mock checks a narrow tracking vocabulary and the same ID and suffix in customer input transcription, never interim captions, model output or tool arguments alone. It handles deltas and split turns, bounds text to 512 characters per turn and consumes evidence on a request. Interruptions, cancelled requests and unrelated turns clear context. Three lookup attempts per call limit guessing. Unknown tools cannot run. Only a constant status or generic failure comes back. No customer records, prompt secrets or DB credentials are sent to Gemini as tool data.
+
+Speech recognition can be wrong or arrive after a tool request. Unsupported phrasing, explicitly unfinished transcripts, missing digits and ambiguity fail closed. An omitted finished flag relies on the available non-interim text. Last-four matching is demo verification only. A caller who knows the pair can impersonate its owner. No authentication or cross-session attempt limit exists. Captions can contain spoken identifiers. Use synthetic data only. The prompt guides refusals, language, farewells and policy wording. Streamed audio is not independently checked, so prompt adherence and resistance to spoken injection require live evaluation.
+
+Phase 5 should reconcile assessment records first, then use orders.verified and return only allowlisted fields. For cancel_order, bind verification, current Processing status, ID readback and a subsequent explicit yes to the same order on the server. Invalidate confirmation on changes. The prerequisite predicate is tested in isolation. No confirmation state machine or mutation exists yet. Recheck eligibility atomically at write time. For transfer_to_human handle damage, human requests and uncovered support questions with a minimal verified summary. Never claim completion before a successful backend result.
+
+### Voice observations
+
+The browser previously cleared and logged playback again on provider interruption after local speech had already cleared it. It now clears only pending playback while still accepting the provider signal to resume new audio. The 300 ms local silence window can end after playback begins, leaving a stale endpoint for another turn. Ignore that late timestamp, reset stale metrics on onset and distinguish missing onset from early playback. Keep unmeasured values null.
+
+The prior prompt did not explicitly handle repeated farewells, unclear input or returns tied to an ID. The new prompt addresses those cases. High provider start sensitivity, echo, noise, low speech levels and automatic recognition are possible contributors to unexpected language fragments and missing endpoints. No recordings establish a unique cause. Keep multilingual captions intact and compare microphones, speakers and headphones before retuning detection.
+
+## Phase 4.1 timing and language
+
+The [Live reference](https://ai.google.dev/api/live) specifies independent input transcription delivery. In the old adapter a tool call consumed evidence immediately. A valid pair failed in an offline replay when its transcript came later. The actual physical responses and timing were not recorded. There is no evidence of a disclosure.
+
+The adapter now allows one pending lookup for up to 450 ms. A finished matching-shaped pair can be evaluated immediately. Non-interim text without a finished flag is evaluated at the deadline. Explicitly unfinished or missing evidence fails closed. Cancel, interrupt and close clear waiting work. A completed turn rejects a pending lookup. Completed pairs never carry over. An incomplete tracking request can accept a follow-up within 30 seconds. Both current text and carry-over have an expiry. A completed attempt consumes its evidence. Multiple simultaneous calls are denied. No audio is held. These bounds are engineering choices and delayed or misrecognized speech may still require a retry.
+
+intelligence/evidence.ts handles spoken letters, digit words, Devanagari, punctuation and selected hundreds forms as strings. The whitelist applies only to lookup authorization. Caller evidence must match both normalized string arguments and the synthetic fixture. Arbitrary paraphrases, numeric JSON and uncertain prefixes fail closed. This cannot establish identity or prevent a model from repeating information already in its context.
+
+ARIA_LANGUAGE selects a server-side prompt preference and is reported on connected status when fixed. Automatic input transcription stays enabled for all preferences. Answer language follows sentence grammar, with a Hindi business-day glossary. The prompt asks for intent clarification on incomplete speech. Existing echo cancellation, noise suppression, gain controls, provider VAD and local thresholds remain unchanged. There is no acoustic evidence to justify tuning them.
+
+The browser owns the idle cycle. The one-second call clock checks a 15-second deadline outside previews, active microphone speech and queued playback. Fresh activity interrupts and resets notices. After the check-in, allow 15 seconds for a reply. Fixed notices use local synthesis only and always appear as transcript lines. Auto notice language uses a script heuristic, so romanized Hindi may select English. A four-second text farewell or speech completion ends the call. Watchdogs bound stalled synthesis. No local voice guarantees the same sound as Gemini. The existing hard session cap still applies independently.
+
+## Phase 4.2 verification
+
+The following supersedes the Phase 4.1 lookup timing and retry rules. The browser renders captions independently. Gemini input transcription events reach a per-connection MockTools instance. Interim captions can indicate progress but never provide evidence. The server merges non-interim fragments, accepts cumulative prefixes and separates completed sentences. The 512-character bound and 30-second expiry remain. Cancellation, interruption and disconnect discard pending work.
+
+| State                | Meaning                                                                                                                          |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| intent_unknown       | Require a clear tracking request. Distinguish general questions, returns, refunds and cancellations.                             |
+| awaiting_order       | Keep tracking intent while waiting for an exact order identifier.                                                                |
+| clarify_identifier   | ORT and PORD spellings have no trusted ID. Ask for explicit restatement with the entire prefix. Discard any accompanying suffix. |
+| awaiting_suffix      | Hold the exact order for the next caller turn.                                                                                   |
+| verification_pending | Compare both supplied strings against caller evidence, then check the synthetic pair.                                            |
+| verified             | One successful result. Discard credentials. New speech invalidates this state.                                                   |
+| verification_failed  | No protected output. A failed match can retain the tracking intent only for a fresh pair.                                        |
+
+An incomplete lookup may retain a single unambiguous field. An ambiguous prefix never becomes ORD via fuzzy matching. If no tracking intent was captured, ask what help is needed first. Unrelated input invalidates prior context. All calls to the lookup count toward the existing three attempts, including incomplete requests. A completed pair without a tool request is discarded at turn end. A tool result consumes the turn once. A subsequent turnComplete cannot erase a retry.
+
+A pending tool request resolves immediately on complete finalized evidence. Otherwise it gets a 450 ms quiet interval, refreshed by incoming transcription progress, with an absolute 1,200 ms cap. These are engineering bounds. A first event after the quiet deadline still needs a retry. At timeout unflagged non-interim text is checked strictly. Explicitly unfinished input cannot authorize a lookup. No delay is added to non-tool turns.
+
+Incomplete evidence produces verified false, no status and a fixed next code indicating intent clarification, ID restatement, a missing field or repetition. A mismatch has a generic failure, with no field hints. Development notices travel on the existing socket only. Times are relative to session setup, first evidence or lookup request as labelled. No new transcript storage or credential logging. Spoken replies remain model-generated. The gate can prevent a lookup but cannot force the wording of already streamed audio or erase prior speech from the model context.

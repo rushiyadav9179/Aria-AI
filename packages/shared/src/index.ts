@@ -52,7 +52,12 @@ export const metricsSchema = z.object({
 })
 export type Metrics = z.infer<typeof metricsSchema>
 export const eventSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('status'), connection: connectionSchema, call: callSchema }),
+  z.object({
+    type: z.literal('status'),
+    connection: connectionSchema,
+    call: callSchema,
+    language: languageSchema.optional(),
+  }),
   z.object({
     type: z.literal('transcript'),
     speaker: z.enum(['customer', 'aria']),
@@ -64,6 +69,7 @@ export const eventSchema = z.discriminatedUnion('type', [
     type: z.literal('tool'),
     name: z.literal('get_order_details'),
     verified: z.boolean(),
+    incomplete: z.boolean().optional(),
   }),
   z.object({ type: z.literal('notice'), message: z.string() }),
   z.object({ type: z.literal('error'), message: z.string() }),
