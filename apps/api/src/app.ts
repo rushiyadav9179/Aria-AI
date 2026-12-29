@@ -1,3 +1,4 @@
+import { analyticsRoutes, analyticsStore } from './analytics.js'
 import { historyRoutes, historyStore } from './history.js'
 import { Settings, settingsRoutes } from './settings.js'
 import express, { type ErrorRequestHandler } from 'express'
@@ -15,6 +16,7 @@ export function createApp(
   log: (entry: string) => void = console.info,
   settings = new Settings(),
   history = historyStore(),
+  analytics = analyticsStore(),
 ) {
   const app = express()
   app.disable('x-powered-by')
@@ -35,6 +37,7 @@ export function createApp(
   app.use(helmet())
   app.use(cors({ origin: config.WEB_ORIGIN, methods: ['GET', 'PATCH', 'POST'] }))
   app.use(express.json({ limit: '32kb' }))
+  app.use('/api/analytics', analyticsRoutes(config.WEB_ORIGIN, analytics))
   app.use('/api/calls', historyRoutes(config.WEB_ORIGIN, history))
   app.use('/api/settings/voice', settingsRoutes(config.WEB_ORIGIN, settings))
   app.get('/api/health', (_req, res) => {

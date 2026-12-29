@@ -1,3 +1,4 @@
+import { analyticsStore } from '../src/analytics.js'
 import { historyStore } from '../src/history.js'
 import { analyze, sentiment } from '../src/analysis.js'
 import { defaults } from '@aria/shared'
@@ -242,6 +243,13 @@ async function run() {
         "UPDATE orders SET status='Processing',updated_at=clock_timestamp() WHERE order_id='ORD-104'",
       )
     })
+    stage = 'empty analytics'
+    const stats = analyticsStore(schema)
+    const empty = await stats('all')
+    assert.equal(empty.total, 0)
+    assert.equal(empty.tools.successRate, null)
+    assert.equal(empty.averageMs, null)
+    assert.equal(empty.resolutionRate, null)
     stage = 'history'
     const history = historyStore(schema)
     const session = randomUUID(),
@@ -366,6 +374,35 @@ async function run() {
     assert.equal(data?.lines.length, 0)
     assert.equal((await get('?size=1&page=2')).body.data.rows[0].id, call)
     console.info('History persistence passed.')
+    stage = 'analytics'
+    const all = await stats('all')
+    assert.equal(all.total, 2)
+    assert.equal(all.escalationRate, 50)
+    assert.equal(all.resolutionRate, 0)
+    assert.deepEqual(all.tools, { success: 3, failure: 1, successRate: 75, failureRate: 25 })
+    assert.equal(all.followUp.Escalated, 1)
+    await within(async (db) => {
+      await db.query(`INSERT INTO call_records(session_id,started_at,ended_at,status,outcome,sentiment,intent,language)
+ SELECT gen_random_uuid(),at,at+interval '1 minute','ended',result,'Positive','Shipping','Hindi'
+ FROM (VALUES (6,'Resolved'),(7,'Unknown'),(29,'Unresolved'),(30,'Resolved')) v(age,result)
+ CROSS JOIN LATERAL (SELECT ((now() AT TIME ZONE 'UTC')::date-age)::timestamp AT TIME ZONE 'UTC' AS at) d`)
+    })
+    const week = await stats('7d')
+    assert.equal(week.total, 3)
+    assert.equal(week.daily.length, 7)
+    assert.equal(week.daily[0]?.calls, 1)
+    assert.equal(week.daily[1]?.calls, 0)
+    assert.equal(week.resolutionRate, 33.3)
+    assert.equal(week.languages.Hindi, 1)
+    assert.equal(week.sentiments.Positive, 1)
+    const month = await stats('30d')
+    assert.equal(month.total, 5)
+    assert.equal(month.known, 4)
+    assert.equal(month.resolutionRate, 25)
+    assert.equal(month.intents.Shipping, 3)
+    assert.equal((await stats('all')).total, 6)
+    assert.equal((await stats('today')).daily.length, 1)
+    console.info('Isolated analytics passed.')
   } finally {
     if (created) {
       await transaction(async (db) => {

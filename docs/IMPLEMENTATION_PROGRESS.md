@@ -6,7 +6,7 @@ Checkpoint 1504414 contains the reference prototype. It captures 16 kHz mono PCM
 
 ## Proposed internal roadmap, Phases 0–14
 
-This is the team’s proposed sequence. Datastraw has not supplied an official roadmap. Phase 7 is the current stopping point. Phases 8–14 require approval.
+This is the team’s proposed sequence. Datastraw has not supplied an official roadmap. Phase 8 is the current stopping point. Phases 9–14 require approval.
 
 | Phase | Scope                                                                        | Status                               |
 | ----- | ---------------------------------------------------------------------------- | ------------------------------------ |
@@ -18,7 +18,7 @@ This is the team’s proposed sequence. Datastraw has not supplied an official r
 | 5     | Database-backed order lookup, cancellation and human handoff                 | Implemented, live validation pending |
 | 6     | Manager settings UI and persistence                                          | Implemented, user reports 14/14      |
 | 7     | Persistent call records, conversation analysis and history                   | Implemented, physical retest pending |
-| 8     | Analytics                                                                    | Proposed                             |
+| 8     | Manager analytics dashboard                                                  | Implemented                          |
 | 9     | Comprehensive interface and experience review                                | Proposed                             |
 | 10    | Define and implement approved analytics                                      | Proposed                             |
 | 11    | Refine accessibility and responsive interaction                              | Proposed                             |
@@ -171,6 +171,14 @@ Rechecked Feature 5. Added migration 004_history.sql after an isolated rehearsal
 
 The isolated sample measured 411 ms for creation, 539 ms for one transcript batch, 403 ms for finalization, 1,131 ms for the full analysis transaction, 398 ms for list and 1,034 ms for detail via loopback HTTP. Local summary and classification took 1.50 ms including sentiment. A separate sentiment sample took 0.17 ms. Measurements include network variability and are not end-to-end voice timings. A normal call adds three metadata writes and one insert statement per transcript batch. Two lines in one batch meant four write statements affecting five rows in total across the record lifecycle. Existing tool audits incur no extra insert.
 
-Playwright used a compiled build, muted Chrome, fake microphone, in-memory history and mocked provider data. The manager settings, refresh, preview reuse, active changes and reset flows ran before ending a call and inspecting its record. The history list, detail, filter, clear, reload and narrow-screen checks used synthetic data. No physical microphone, real Gemini, sentiment provider or paid service was used. No extra Gemini requests are required. Follow the Phase 7 checklist in REQUIREMENTS.md before claiming physical validation. Phase 8 has not started.
+Playwright used a compiled build, muted Chrome, fake microphone, in-memory history and mocked provider data. The manager settings, refresh, preview reuse, active changes and reset flows ran before ending a call and inspecting its record. The history list, detail, filter, clear, reload and narrow-screen checks used synthetic data. No physical microphone, real Gemini, sentiment provider or paid service was used. No extra Gemini requests are required. Follow the Phase 7 checklist in REQUIREMENTS.md before claiming physical validation. This completed the Phase 7 checkpoint.
 
 Final automated validation passed 335 tests (14 shared, 280 API, 28 web and 13 prototype), up 49 from 286. TypeScript, ESLint and production builds passed. Two existing Zod annotation warnings remain. The last read-only Neon check returned six assessment orders, one settings row, four migrations, zero Phase 7 calls and no temporary integration schemas. Browser checks at 320, 375, 768 and 1280 pixels showed no horizontal overflow and a clean final console.
+
+## Phase 8 validation
+
+Started from da64a52. The Analytics tab reads one PostgreSQL aggregate response under the local history restrictions. Rechecked the manager dashboard option in the original assessment. No new dependencies, migrations, provider requests or order changes were required.
+
+The suite increased from 335 to 346 passing tests (14 shared, 290 API, 29 web and 13 prototype). The isolated PostgreSQL suite passed empty datasets, zero denominators, linked action counts, missing days, UTC boundaries, unknown outcomes and pagination regressions. No test fixtures were written to the demonstration database. TypeScript and the production build passed with the existing Zod annotation warnings. Physical voice tests remain outside this phase.
+
+Lint passed. Chrome loaded the real read-only analytics endpoint. Playwright used controlled responses for range switching and chart screenshots. An initial 14-pixel overflow at 320 pixels was corrected. The rebuilt app passed checks at 320, 375, 768 and 1280 pixels with no console errors.

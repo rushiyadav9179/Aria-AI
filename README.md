@@ -15,7 +15,7 @@ npm.cmd run dev
 
 Open [Aria](http://127.0.0.1:5173) and [API health](http://127.0.0.1:4000/api/health). Use the exact frontend origin to match CORS. Stop with Ctrl+C. After installation use npm.cmd run dev for subsequent launches. npm.cmd ci reproduces the root lockfile on clean checkouts. The isolated prototype requires a separate npm.cmd ci --prefix prototype on a fresh machine.
 
-The page shows the result of a real health request. Refresh the connection to recheck, or retry after an error. Voice Agent opens a real session only after Start Call or Preview. Call History is available. Analytics remains a placeholder. Use synthetic customer information. Confirm free quota before starting a session, including previews. There is no paid fallback.
+The page shows the result of a real health request. Refresh the connection to recheck, or retry after an error. Voice Agent opens a real session only after Start Call or Preview. Call History and Analytics use saved call records. Use synthetic customer information. Confirm free quota before starting a session, including previews. There is no paid fallback.
 
 ## Environment
 
@@ -154,3 +154,7 @@ Run npm.cmd run db:migrate on the configured database before using voice calls. 
 No recording of microphone or playback audio is saved. History masks detected credentials and number words, which can also hide harmless details. The live transcript still displays provider text. Free speech can contain personal data that escapes automatic redaction. Avoid sensitive information in calls and searches. Records remain until an authorized retention process removes them. There is no deletion endpoint.
 
 History uses the same local-only access restrictions as settings. Every trusted local demo user can read it. Never expose the demo through a public proxy. Manager authentication, authorization, tenant isolation and retention controls are prerequisites for public access. Analysis runs locally after calls and adds zero Gemini requests. The language, intent and sentiment labels are estimates. See docs/ARCHITECTURE.md for contracts and limitations.
+
+## Manager analytics
+
+Open Analytics, choose Today, Last 7 days (default), Last 30 days or All time, then use Refresh for new records. Dates use UTC call starts including today. Daily bars include days with zero calls and scroll horizontally for longer ranges. Follow-up counts flag unresolved, escalated, error and failed-verification outcomes for review in Call History. A dash indicates no eligible observations. No Gemini requests or additional infrastructure are required. See docs/ARCHITECTURE.md for the rate definitions.

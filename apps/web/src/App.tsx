@@ -1,3 +1,4 @@
+import { Analytics } from './Analytics'
 import { CallHistory } from './CallHistory'
 import { VoiceAgent } from './voice/VoiceAgent'
 import { useEffect, useState } from 'react'
@@ -8,13 +9,11 @@ const pages = [
   {
     title: 'Voice Agent',
     icon: Mic,
-    description: '',
   },
-  { title: 'Call History', icon: History, description: '' },
+  { title: 'Call History', icon: History },
   {
     title: 'Analytics',
     icon: ChartNoAxesCombined,
-    description: 'Call analytics are not available yet.',
   },
 ]
 const api = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:4000').replace(/\/$/, '')
@@ -125,18 +124,7 @@ export function App() {
         ) : page === pages[1] ? (
           <CallHistory api={api} initial={record} />
         ) : (
-          <section
-            aria-labelledby="title"
-            className="mt-7 rounded-2xl border border-stone-200 bg-white px-6 py-16 text-center sm:py-24"
-          >
-            <div className="mx-auto mb-5 grid size-16 place-items-center rounded-full bg-teal-50 text-teal-800">
-              <page.icon size={30} aria-hidden />
-            </div>
-            <h1 id="title" className="text-3xl font-semibold tracking-tight">
-              {page.title}
-            </h1>
-            <p className="mt-3 text-stone-600">{page.description}</p>
-          </section>
+          <Analytics api={api} />
         )}
       </main>
     </>

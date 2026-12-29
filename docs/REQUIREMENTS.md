@@ -109,3 +109,7 @@ Rechecked Feature 5 of the Datastraw assessment. After the call, display timesta
 - Try English, Hindi and Hinglish. Check the inferred labels manually, including neutral and unclear speech. Interrupt Aria and separately allow silence to close the call.
 - Refresh the page during a call and reopen history after reconnecting. Check that only one entry exists. Apply filters, clear them and reopen a call after a backend restart.
 - Confirm manager settings remain saved and subsequent calls record the correct initial preferences. Use the isolated database suite for cancellation writes and concurrent clients.
+
+## Phase 8 manager dashboard
+
+The assessment's optional manager dashboard asks for handled calls, resolution share, leading reasons and calls needing follow-up. Analytics adds date ranges, duration, escalation, language, estimated sentiment, daily volume and tool rates. Compare the period with Call History using UTC start dates. Check zero-call and no-known-outcome ranges, refresh and retry. Use the existing local demo only.

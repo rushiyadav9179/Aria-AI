@@ -1,3 +1,4 @@
+export * from './analytics.js'
 export * from './history.js'
 import { z } from 'zod'
 
