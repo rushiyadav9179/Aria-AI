@@ -1,3 +1,4 @@
+import type { Store } from '../intelligence/store.js'
 import {
   GoogleGenAI,
   Modality,
@@ -28,6 +29,7 @@ export type OpenSession = (
   emit: (event: ProviderEvent) => void,
   fail: (reason: unknown) => void,
   preferences?: Omit<Preferences, 'tone'>,
+  store?: Store,
 ) => Promise<LiveSession>
 
 export function providerError(error: unknown) {
@@ -62,7 +64,7 @@ export function liveConfig(
   }
 }
 
-export const openGemini: OpenSession = async (config, start, emit, fail, preferences) => {
+export const openGemini: OpenSession = async (config, start, emit, fail, preferences, store) => {
   if (!config.GEMINI_API_KEY) throw Error('Missing API key')
   const ai = new GoogleGenAI({ apiVersion: 'v1beta', apiKey: config.GEMINI_API_KEY })
   let stopped = false
@@ -76,7 +78,7 @@ export const openGemini: OpenSession = async (config, start, emit, fail, prefere
               'Verification +' + Math.round(performance.now() - startAt) + ' ms · ' + category,
           })
       : undefined
-  const tools = new ToolSession(undefined, trace)
+  const tools = new ToolSession(store, trace)
   let epoch = 0
 
   // Live transcripts and function calls are independently delivered. Never

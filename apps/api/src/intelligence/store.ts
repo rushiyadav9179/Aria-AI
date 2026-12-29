@@ -25,6 +25,7 @@ export type Operation =
   | { kind: 'handoff'; reason: Handoff['reason']; grant?: Grant }
   | { kind: 'deny'; result: Result }
 export type Request = {
+  callId?: string
   session: string
   correlation: string
   name: ToolName | 'unknown'
@@ -127,8 +128,8 @@ export async function audit(db: PoolClient, request: Request, response: Response
   })
   await db.query(
     `INSERT INTO tool_execution_logs
- (session_id,correlation_id,tool_name,sanitized_arguments,sanitized_result,status,duration_ms,outcome,error_category,handoff_reason)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+ (session_id,correlation_id,tool_name,sanitized_arguments,sanitized_result,status,duration_ms,outcome,error_category,handoff_reason,call_id,verified_order,order_status)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$13,$11,$12)`,
     [
       request.session,
       request.correlation,
@@ -140,6 +141,9 @@ export async function audit(db: PoolClient, request: Request, response: Response
       result.outcome,
       failed ? result.outcome : null,
       handoff?.reason ?? null,
+      request.callId && result.verified ? (result.order ?? handoff?.order ?? null) : null,
+      request.callId && result.verified ? (result.status ?? null) : null,
+      request.callId ?? null,
     ],
   )
 }

@@ -32,10 +32,10 @@ async function run() {
         (await db.query('SELECT 1 FROM pg_namespace WHERE nspname=$1', [schema])).rowCount,
         0,
       )
-      assert.equal((await migrate(db, schema)).length, 3)
+      assert.equal((await migrate(db, schema)).length, 4)
       assert.deepEqual(await migrate(db, schema), [])
       assert.equal((await db.query('SELECT current_schema() AS name')).rows[0].name, schema)
-      assert.equal((await db.query('SELECT name FROM schema_migrations')).rowCount, 3)
+      assert.equal((await db.query('SELECT name FROM schema_migrations')).rowCount, 4)
       stage = 'initial seed'
       assert.deepEqual(await seed(db), {
         customers: 6,

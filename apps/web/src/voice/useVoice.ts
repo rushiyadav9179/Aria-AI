@@ -97,7 +97,7 @@ export function useVoice(api: string) {
     }
   }
   useEffect(() => {
-    const pageHide = () => session.current?.close()
+    const pageHide = () => session.current?.close(undefined, true, 'page_exit')
     window.addEventListener('pagehide', pageHide)
     return () => {
       window.removeEventListener('pagehide', pageHide)

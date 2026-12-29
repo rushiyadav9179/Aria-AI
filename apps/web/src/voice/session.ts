@@ -18,6 +18,7 @@ export interface View {
   connection: VoiceConnectionStatus
   call: CallStatus
   preview: boolean
+  callId?: string
   liveSettings?: string
   muted: boolean
   seconds: number
@@ -82,7 +83,8 @@ export class VoiceSession {
   private speakingInput = false
   private language: VoiceSettings['language'] = 'auto'
   private silence = new Silence(
-    (text, spoken) => {
+    (text, spoken, language, closing) => {
+      this.send({ type: 'inactivity', language, closing })
       this.rows = {}
       this.view.lines = [...this.view.lines, { speaker: 'aria', text }]
       this.log(
@@ -90,7 +92,7 @@ export class VoiceSession {
       )
       this.publish()
     },
-    () => this.close(),
+    () => this.close(undefined, true, 'silence'),
   )
   private rows: Partial<Record<Line['speaker'], { words: Transcript; index: number }>> = {}
   constructor(
@@ -259,6 +261,7 @@ export class VoiceSession {
         break
       }
       case 'status': {
+        if (event.callId) v.callId = event.callId
         v.connection = event.connection
         v.call = event.call
         if (event.connection === 'disconnected') return this.close()
@@ -368,7 +371,7 @@ export class VoiceSession {
     }
     this.publish()
   }
-  close(error?: string, notify = true) {
+  close(error?: string, notify = true, reason?: 'silence' | 'page_exit') {
     if (this.closed) return
     this.closed = true
     this.silence.stop()
@@ -378,7 +381,10 @@ export class VoiceSession {
     const ws = this.socket
     if (ws) {
       ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null
-      this.send({ type: 'end' })
+      this.send({
+        type: 'end',
+        ...(reason ? { reason } : error ? { reason: 'error' as const } : {}),
+      })
       ws.close()
     }
     if (notify) {

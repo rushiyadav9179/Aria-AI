@@ -98,3 +98,14 @@ Rechecked the original Datastraw Feature 2 and Section 5. Required choices are s
 5. Open two tabs, save in one and attempt a stale edit in the other. Reload the saved version. During a call reset the voice settings and confirm default speed and tone. Confirm other defaults on a new call.
 
 Physical testing remains open. Reported results are 6/10 in Phase 4.2 and 4/8 in Phase 5. Speech recognition, spoken cancellation confirmation and simulated handoff need follow-up. Phase 4.3 remains deferred.
+
+## Phase 7 acceptance
+
+Rechecked Feature 5 of the Datastraw assessment. After the call, display timestamped speech, tool activity and a structured record. A manager can reopen saved records after refreshing. The example covers a call identifier, customer intent, order, verification, resolution, tools, human handoff, language, customer sentiment, voice settings and a summary. UUIDs, exact category names, deterministic inference, processing states and pagination are implementation choices. Feature 6 live transcript and timing remain available. Analytics is deferred.
+
+- Confirm a preview creates no record. End a normal call and open View call record. Refresh once processing finishes. Confirm sequence, timestamps and both speakers.
+- Track a synthetic order with correct and incorrect suffixes in separate sessions. Check stored history for masked credentials and tool outcomes. Verify that lookup alone does not imply resolution.
+- Ask for a human. Confirm the handoff is labelled simulated if the backend recorded it. Do not confirm cancellations on demonstration orders.
+- Try English, Hindi and Hinglish. Check the inferred labels manually, including neutral and unclear speech. Interrupt Aria and separately allow silence to close the call.
+- Refresh the page during a call and reopen history after reconnecting. Check that only one entry exists. Apply filters, clear them and reopen a call after a backend restart.
+- Confirm manager settings remain saved and subsequent calls record the correct initial preferences. Use the isolated database suite for cancellation writes and concurrent clients.

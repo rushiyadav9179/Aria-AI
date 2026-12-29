@@ -1,3 +1,4 @@
+import { CallHistory } from './CallHistory'
 import { VoiceAgent } from './voice/VoiceAgent'
 import { useEffect, useState } from 'react'
 import { AudioLines, ChartNoAxesCombined, History, Mic, RefreshCw } from 'lucide-react'
@@ -9,7 +10,7 @@ const pages = [
     icon: Mic,
     description: '',
   },
-  { title: 'Call History', icon: History, description: 'Call history is not connected yet.' },
+  { title: 'Call History', icon: History, description: '' },
   {
     title: 'Analytics',
     icon: ChartNoAxesCombined,
@@ -75,6 +76,7 @@ function Connection() {
   )
 }
 export function App() {
+  const [record, select] = useState<string>()
   const [page, setPage] = useState(pages[0]!)
   return (
     <>
@@ -101,7 +103,10 @@ export function App() {
             <button
               key={item.title}
               aria-current={page === item ? 'page' : undefined}
-              onClick={() => setPage(item)}
+              onClick={() => {
+                select(undefined)
+                setPage(item)
+              }}
               className="flex items-center gap-2 border-b-2 border-transparent px-1 py-3 text-sm font-medium text-stone-600 hover:text-teal-800 aria-[current=page]:border-teal-700 aria-[current=page]:text-teal-800 sm:px-3"
             >
               <item.icon size={17} className="hidden sm:block" aria-hidden />
@@ -110,7 +115,15 @@ export function App() {
           ))}
         </nav>
         {page === pages[0] ? (
-          <VoiceAgent api={api} />
+          <VoiceAgent
+            api={api}
+            openRecord={(id) => {
+              select(id)
+              setPage(pages[1]!)
+            }}
+          />
+        ) : page === pages[1] ? (
+          <CallHistory api={api} initial={record} />
         ) : (
           <section
             aria-labelledby="title"

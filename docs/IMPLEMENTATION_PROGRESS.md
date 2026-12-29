@@ -6,7 +6,7 @@ Checkpoint 1504414 contains the reference prototype. It captures 16 kHz mono PCM
 
 ## Proposed internal roadmap, Phases 0–14
 
-This is the team’s proposed sequence. Datastraw has not supplied an official roadmap. Phase 6 is the current stopping point. Phases 7–14 require approval.
+This is the team’s proposed sequence. Datastraw has not supplied an official roadmap. Phase 7 is the current stopping point. Phases 8–14 require approval.
 
 | Phase | Scope                                                                        | Status                               |
 | ----- | ---------------------------------------------------------------------------- | ------------------------------------ |
@@ -16,10 +16,10 @@ This is the team’s proposed sequence. Datastraw has not supplied an official r
 | 3     | PostgreSQL database and synthetic business data on Neon                      | Implemented and verified             |
 | 4     | Aria intelligence, seven mandatory policies and guardrails                   | Implemented, live validation pending |
 | 5     | Database-backed order lookup, cancellation and human handoff                 | Implemented, live validation pending |
-| 6     | Manager settings UI and persistence                                          | Implemented, live validation pending |
-| 7     | Define data retention and persistence requirements                           | Proposed                             |
-| 8     | Implement approved storage contracts                                         | Proposed                             |
-| 9     | Develop call history                                                         | Proposed                             |
+| 6     | Manager settings UI and persistence                                          | Implemented, user reports 14/14      |
+| 7     | Persistent call records, conversation analysis and history                   | Implemented, physical retest pending |
+| 8     | Analytics                                                                    | Proposed                             |
+| 9     | Comprehensive interface and experience review                                | Proposed                             |
 | 10    | Define and implement approved analytics                                      | Proposed                             |
 | 11    | Refine accessibility and responsive interaction                              | Proposed                             |
 | 12    | Review privacy, misuse prevention and permission boundaries                  | Proposed                             |
@@ -161,4 +161,16 @@ Isolated Neon Free observations in milliseconds were 266 for GET, 276 for PATCH 
 
 Playwright checked the compiled app with a fake microphone and an in-memory settings store. Save, reload, validation, preview replay, active controls and reset passed. The call stayed connected and both test sessions closed. Widths of 320, 375, 768 and 1280 pixels showed no horizontal overflow. A missing favicon caused two initial 404s and was fixed. The final console was clean. The health retry mock now accounts for an independent settings request. A heartbeat test timed out during concurrent builds and passed on a standalone rerun.
 
-No Gemini quota or physical audio was used. Phase 4.2 and Phase 5 physical results remain 6/10 and 4/8 respectively. Speech recognition, cancellation readback and simulated handoff verification remain open. Phase 4.3 audio work stays deferred. Follow docs/REQUIREMENTS.md for retests. Phase 7 has not started.
+No Gemini quota or physical audio was used. Phase 4.2 and Phase 5 physical results remain 6/10 and 4/8 respectively. Speech recognition, cancellation readback and simulated handoff verification remain open. Phase 4.3 audio work stays deferred. Follow docs/REQUIREMENTS.md for retests. This completed the Phase 6 implementation checkpoint.
+
+## Phase 7 validation
+
+Started at 8046551. The candidate reports Phase 6 physical results of 14/14. Earlier Phase 4.2 and Phase 5 results remain 6/10 and 4/8. Recognition, cancellation confirmation and handoff issues are deferred. The recognition pipeline was unchanged.
+
+Rechecked Feature 5. Added migration 004_history.sql after an isolated rehearsal. Neon Free applied the migration and then reported no pending migrations. Existing migrations were unchanged. Automated history and order mutations used disposable PostgreSQL schemas. No mock calls were inserted in the demonstration database. A Phase 5 audit regression test caught an order reference attached to a session-only audit. The fix restricts verified order fields to calls with explicit journal linkage. The repeated isolated suite verified linkage, stale finalization protection, redaction, search, pagination, failure, handoff and actual cancellation in test data. Temporary schemas were removed.
+
+The isolated sample measured 411 ms for creation, 539 ms for one transcript batch, 403 ms for finalization, 1,131 ms for the full analysis transaction, 398 ms for list and 1,034 ms for detail via loopback HTTP. Local summary and classification took 1.50 ms including sentiment. A separate sentiment sample took 0.17 ms. Measurements include network variability and are not end-to-end voice timings. A normal call adds three metadata writes and one insert statement per transcript batch. Two lines in one batch meant four write statements affecting five rows in total across the record lifecycle. Existing tool audits incur no extra insert.
+
+Playwright used a compiled build, muted Chrome, fake microphone, in-memory history and mocked provider data. The manager settings, refresh, preview reuse, active changes and reset flows ran before ending a call and inspecting its record. The history list, detail, filter, clear, reload and narrow-screen checks used synthetic data. No physical microphone, real Gemini, sentiment provider or paid service was used. No extra Gemini requests are required. Follow the Phase 7 checklist in REQUIREMENTS.md before claiming physical validation. Phase 8 has not started.
+
+Final automated validation passed 335 tests (14 shared, 280 API, 28 web and 13 prototype), up 49 from 286. TypeScript, ESLint and production builds passed. Two existing Zod annotation warnings remain. The last read-only Neon check returned six assessment orders, one settings row, four migrations, zero Phase 7 calls and no temporary integration schemas. Browser checks at 320, 375, 768 and 1280 pixels showed no horizontal overflow and a clean final console.

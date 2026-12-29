@@ -45,7 +45,7 @@ export class Settings {
   }
 }
 const local = (host: string) => ['localhost', '127.0.0.1', '[::1]'].includes(host)
-export function settingsRoutes(origin: string, settings: Settings) {
+export function localRouter(origin: string) {
   const router = Router()
   let until = 0,
     count = 0
@@ -79,6 +79,10 @@ export function settingsRoutes(origin: string, settings: Settings) {
     }
     next()
   })
+  return router
+}
+export function settingsRoutes(origin: string, settings: Settings) {
+  const router = localRouter(origin)
   function route(action: 'get' | 'patch' | 'reset') {
     const path = action === 'reset' ? '/reset' : '/'
     router[action === 'reset' ? 'post' : action](path, async (req, res) => {

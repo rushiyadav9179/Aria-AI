@@ -203,7 +203,11 @@ it('checks in once on silence, shows a farewell and cleans up without an AI cont
     expect(view().lines[1]?.text).toContain('Thank you')
     vi.advanceTimersByTime(5000)
     expect(view().call).toBe('ended')
-    expect(ws.send.mock.calls).toEqual([[JSON.stringify({ type: 'end' })]])
+    expect(ws.send.mock.calls.map(([data]) => JSON.parse(data))).toEqual([
+      expect.objectContaining({ type: 'inactivity', closing: false }),
+      expect.objectContaining({ type: 'inactivity', closing: true }),
+      { type: 'end', reason: 'silence' },
+    ])
     expect(audio.close).toHaveBeenCalledOnce()
   } finally {
     vi.useRealTimers()

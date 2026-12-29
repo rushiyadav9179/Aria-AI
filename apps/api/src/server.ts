@@ -1,3 +1,5 @@
+import { Journals } from './journal.js'
+import { historyStore } from './history.js'
 import { Settings } from './settings.js'
 import { closeDatabase } from './db/pool.js'
 import { attachVoice } from './voice/relay.js'
@@ -6,20 +8,30 @@ import { loadConfig } from './env.js'
 
 const config = loadConfig()
 const settings = new Settings()
-const server = createApp(config, undefined, settings).listen(config.PORT, '127.0.0.1', () => {
-  console.info('Aria API on http://127.0.0.1:' + config.PORT)
-})
-const closeVoice = attachVoice(server, config, undefined, settings)
+const history = historyStore()
+const journals = new Journals(history)
+const server = createApp(config, undefined, settings, history).listen(
+  config.PORT,
+  '127.0.0.1',
+  () => {
+    void journals.recover()
+    console.info('Aria API on http://127.0.0.1:' + config.PORT)
+  },
+)
+const closeVoice = attachVoice(server, config, undefined, settings, journals)
 server.on('error', (error: NodeJS.ErrnoException) => {
   console.error('API failed to start', error.code)
   process.exitCode = 1
 })
 function shutdown() {
   closeVoice()
-  void closeDatabase().catch(() => {
-    console.error('Database shutdown failed')
-    process.exitCode = 1
-  })
+  void journals
+    .drain()
+    .then(() => closeDatabase())
+    .catch(() => {
+      console.error('Database shutdown failed')
+      process.exitCode = 1
+    })
   const timeout = setTimeout(() => server.closeAllConnections(), 5000)
   timeout.unref()
   server.close((err) => {

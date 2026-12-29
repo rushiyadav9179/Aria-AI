@@ -1,3 +1,4 @@
+import { Journals } from '../src/journal.js'
 import { Settings } from '../src/settings.js'
 import { defaults } from '@aria/shared'
 import { lookup } from './mock-tools.js'
@@ -22,7 +23,12 @@ afterEach(() => {
   for (const stop of cleanup.splice(0)) stop()
 })
 
-async function setup(env: NodeJS.ProcessEnv = {}, custom?: OpenSession, settings?: Settings) {
+async function setup(
+  env: NodeJS.ProcessEnv = {},
+  custom?: OpenSession,
+  settings?: Settings,
+  journals?: Journals,
+) {
   const server = createServer()
   const config = parseEnv(env)
   const calls: Array<
@@ -42,6 +48,7 @@ async function setup(env: NodeJS.ProcessEnv = {}, custom?: OpenSession, settings
         return call
       }),
     settings,
+    journals,
   )
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -222,3 +229,74 @@ it('propagates revisions to both calls without restarting, ignores stale updates
   expect(calls[2]!.tone).not.toHaveBeenCalled()
   expect(calls).toHaveLength(3)
 })
+
+it('records real connections only and distinguishes idle end, provider failure and dropped sockets', async () => {
+  const db = {
+    create: vi.fn(async () => {}),
+    finish: vi.fn(async () => true),
+    process: vi.fn(),
+    recover: vi.fn(),
+    append: vi.fn(),
+    list: vi.fn(),
+    detail: vi.fn(),
+  }
+  const journals = new Journals(db)
+  const settings = new Settings({
+    get: async () => ({ ...defaults, revision: '1' }),
+    update: vi.fn(),
+  })
+  const { connect, calls } = await setup({}, undefined, settings, journals)
+  const preview = await connect(true)
+  preview.ws.close()
+  const a = await connect(),
+    b = await connect(),
+    c = await connect()
+  a.ws.send(JSON.stringify({ type: 'inactivity', language: 'Hindi', closing: true }))
+  a.ws.send(JSON.stringify({ type: 'end', reason: 'silence' }))
+  b.ws.terminate()
+  calls[3]!.fail(Error('provider'))
+  await vi.waitFor(() => expect(db.finish).toHaveBeenCalledTimes(3))
+  await journals.drain()
+  expect(db.create).toHaveBeenCalledTimes(3)
+  expect(db.append).toHaveBeenCalledOnce()
+  expect(c.events.some((e) => e.type === 'error')).toBe(true)
+  expect(db.finish.mock.calls.map((args) => (args as unknown[])[1]).sort()).toEqual([
+    'disconnect',
+    'provider',
+    'silence',
+  ])
+})
+
+it.each(['provider timeout', '429 quota exhausted', 'malformed structured output'])(
+  'finalizes once for %s without sending provider detail to storage',
+  async (message) => {
+    const db = {
+      create: vi.fn(async () => {}),
+      finish: vi.fn(async () => true),
+      process: vi.fn(),
+      recover: vi.fn(),
+      append: vi.fn(),
+      list: vi.fn(),
+      detail: vi.fn(),
+    }
+    const journals = new Journals(db)
+    const settings = new Settings({
+      get: async () => ({ ...defaults, revision: '1' }),
+      update: vi.fn(),
+    })
+    const { connect, calls } = await setup({}, undefined, settings, journals)
+    const client = await connect()
+    const closed = once(client.ws, 'close')
+    calls[0]!.fail(Error(message))
+    await closed
+    await journals.drain()
+    expect(db.finish).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      'provider',
+      expect.any(Date),
+      false,
+    )
+    expect(JSON.stringify(db.finish.mock.calls)).not.toContain(message)
+    expect(db.process).toHaveBeenCalledOnce()
+  },
+)

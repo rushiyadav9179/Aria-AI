@@ -1,14 +1,7 @@
 import type { VoiceSettings } from '@aria/shared'
 
 const waitMs = 15000
-const messages = {
-  English: ['Are you still there?', 'I’ll end the call now. Thank you for calling Aura Skincare.'],
-  Hindi: [
-    'क्या आप अभी भी लाइन पर हैं?',
-    'मैं अब कॉल समाप्त कर रही हूँ। ऑरा स्किनकेयर को कॉल करने के लिए धन्यवाद।',
-  ],
-  Hinglish: ['क्या आप अभी भी लाइन पर हैं?', 'मैं अब कॉल रख रही हूँ। ऑरा स्किनकेयर को कॉल करने के लिए थैंक यू।'],
-} as const
+import { silenceMessages as messages, type SupportedLanguage } from '@aria/shared'
 
 // Only fixed notices go to an installed voice. No microphone data or customer text.
 export class Silence {
@@ -18,7 +11,12 @@ export class Silence {
   private lastLanguage: 'English' | 'Hindi' = 'English'
 
   constructor(
-    private announce: (text: string, spoken: boolean) => void,
+    private announce: (
+      text: string,
+      spoken: boolean,
+      lang: SupportedLanguage,
+      closing: boolean,
+    ) => void,
     private end: () => void,
   ) {}
   activity(text = '') {
@@ -78,6 +76,6 @@ export class Silence {
     } catch {
       this.speech = undefined
     }
-    this.announce(text, !!this.speech)
+    this.announce(text, !!this.speech, lang, closing)
   }
 }

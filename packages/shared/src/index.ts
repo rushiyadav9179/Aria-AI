@@ -1,3 +1,4 @@
+export * from './history.js'
 import { z } from 'zod'
 
 export const apiErrorSchema = z.object({
@@ -93,7 +94,11 @@ export const controlSchema = z.discriminatedUnion('type', [
   }),
   z.strictObject({ type: z.literal('tone'), tone: toneSchema }),
   z.strictObject({ type: z.literal('endpoint'), frame: z.number().int().positive() }),
-  z.strictObject({ type: z.literal('end') }),
+  z.strictObject({ type: z.literal('inactivity'), language: languageSchema, closing: z.boolean() }),
+  z.strictObject({
+    type: z.literal('end'),
+    reason: z.enum(['manual', 'silence', 'page_exit', 'error']).optional(),
+  }),
 ])
 export type Control = z.infer<typeof controlSchema>
 export type Start = Extract<Control, { type: 'start' }>
@@ -142,6 +147,7 @@ export const eventSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('status'),
     connection: connectionSchema,
+    callId: z.uuid().optional(),
     call: callSchema,
     language: languageSchema.optional(),
   }),

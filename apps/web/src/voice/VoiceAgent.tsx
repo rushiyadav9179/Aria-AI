@@ -11,7 +11,13 @@ const button =
   'inline-flex items-center justify-center rounded-lg px-3 min-h-11 gap-2 font-medium disabled:opacity-45 disabled:cursor-not-allowed'
 const card = 'rounded-2xl border border-stone-200 bg-white p-5 sm:p-6'
 
-export function VoiceAgent({ api }: { api: string }) {
+export function VoiceAgent({
+  api,
+  openRecord,
+}: {
+  api: string
+  openRecord?: (id: string) => void
+}) {
   const manager = useVoice(api)
   const { view: v, settings, start, end, mute, change, meter } = manager
   const connected = v.connection === 'connected'
@@ -52,6 +58,14 @@ export function VoiceAgent({ api }: { api: string }) {
           <span className="font-mono tabular-nums">{time(v.seconds)}</span>
         </div>
       </div>
+      {!busy && v.callId && openRecord && (
+        <button
+          className={button + ' mb-4 bg-teal-50 text-teal-900'}
+          onClick={() => openRecord(v.callId!)}
+        >
+          View call record
+        </button>
+      )}
       {v.error && (
         <p
           role="alert"

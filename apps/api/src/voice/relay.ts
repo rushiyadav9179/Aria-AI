@@ -1,3 +1,5 @@
+import type { Journal, Journals } from '../journal.js'
+import { silenceMessages, type Reason } from '@aria/shared'
 import type { Settings } from '../settings.js'
 import type { SavedVoice, SupportedTone } from '@aria/shared'
 import type { Server } from 'node:http'
@@ -17,6 +19,7 @@ export function attachVoice(
   config: Config,
   open: OpenSession = openGemini,
   settings?: Settings,
+  journals?: Journals,
 ) {
   const hub = new WebSocketServer({
     noServer: true,
@@ -36,6 +39,8 @@ export function attachVoice(
   })
   hub.on('connection', (ws) => {
     let live: LiveSession | undefined
+    let journal: Journal | undefined
+    let reason: Reason = 'disconnect'
     let currentTone: SupportedTone | undefined
     let language = config.ARIA_LANGUAGE
     let latest: SavedVoice | undefined
@@ -68,7 +73,7 @@ export function attachVoice(
     const arrivals = new Float64Array(256)
     const setupTimeout = setTimeout(() => finish('Voice session setup timed out.'), 18000)
     const limit = setTimeout(
-      () => finish('Session time limit reached. Start a new call.'),
+      () => finish('Session time limit reached. Start a new call.', 'time_limit'),
       config.VOICE_SESSION_SECONDS * 1000,
     )
     const heartbeat = setInterval(() => {
@@ -80,7 +85,7 @@ export function attachVoice(
       alive = false
       ws.ping()
     }, config.VOICE_HEARTBEAT_SECONDS * 1000)
-    const stop = () => finish('Server shutting down.')
+    const stop = () => finish('Server shutting down.', 'shutdown')
     stops.add(stop)
     function cleanup() {
       if (closed) return
@@ -90,29 +95,33 @@ export function attachVoice(
       clearTimeout(setupTimeout)
       clearTimeout(limit)
       clearInterval(heartbeat)
+      journal?.close(reason)
       live?.close()
     }
     function send(event: VoiceEvent) {
       if (!closed && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(event))
     }
-    function finish(reason?: string) {
+    function finish(message?: string, why: Reason = message ? 'error' : 'manual') {
+      reason = why
       if (closed) return
-      if (reason) send({ type: 'error', message: reason })
+      if (message) send({ type: 'error', message })
       else send({ type: 'status', connection: 'disconnected', call: 'ended' })
       cleanup()
-      ws.close(reason ? 1008 : 1000)
+      ws.close(message ? 1008 : 1000)
       const force = setTimeout(() => ws.terminate(), 1500)
       force.unref()
       ws.once('close', () => clearTimeout(force))
     }
-    const fail = (reason: unknown) => finish(providerError(reason))
+    const fail = (reason: unknown) => finish(providerError(reason), 'provider')
     function activate() {
       if (!live || !setup || closed || ready) return
+      journal?.start(() => finish('Could not save this call. Please retry.', 'error'))
       ready = true
       clearTimeout(setupTimeout)
       send({
         type: 'status',
         connection: 'connected',
+        callId: journal?.id,
         call: preview ? 'thinking' : 'listening',
         language: language === 'auto' ? undefined : language,
       })
@@ -140,6 +149,7 @@ export function attachVoice(
         activate()
         return
       }
+      journal?.event(event)
       if (event.type === 'interrupt' || event.type === 'done') first = true
       send(event)
     }
@@ -181,7 +191,11 @@ export function attachVoice(
       if (!result.success) return finish('Invalid voice control.')
       const msg = result.data
       try {
-        if (msg.type === 'end') return finish()
+        if (msg.type === 'end') return finish(undefined, msg.reason)
+        if (msg.type === 'inactivity' && ready && !preview) {
+          journal?.notice(silenceMessages[msg.language][msg.closing ? 1 : 0])
+          return
+        }
         if (msg.type === 'start' && !started) {
           started = true
           preview = msg.preview
@@ -198,11 +212,19 @@ export function attachVoice(
             const { voice, tone, responseLength, customInstructions } = latest
             language = latest.language
             currentTone = tone
-            live = await open(config, { ...msg, voice, tone }, emit, fail, {
-              language,
-              responseLength,
-              customInstructions,
-            })
+            journal = journals?.open(latest)
+            live = await open(
+              config,
+              { ...msg, voice, tone },
+              emit,
+              fail,
+              {
+                language,
+                responseLength,
+                customInstructions,
+              },
+              journal?.store,
+            )
           } else {
             currentTone = msg.tone
             live = await open(config, msg, emit, fail)

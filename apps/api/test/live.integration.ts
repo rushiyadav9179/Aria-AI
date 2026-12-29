@@ -1,3 +1,5 @@
+import { historyStore } from '../src/history.js'
+import { analyze, sentiment } from '../src/analysis.js'
 import { defaults } from '@aria/shared'
 import { Settings, settingsStore } from '../src/settings.js'
 import { createApp } from '../src/app.js'
@@ -96,7 +98,7 @@ async function run() {
     created = true
     stage = 'isolated settings persistence'
     const config = parseEnv({})
-    const log = (line: string) => console.info('Settings API ms', JSON.parse(line).durationMs)
+    const log = (line: string) => console.info('API ms', JSON.parse(line).durationMs)
     const api = request(createApp(config, log, new Settings(settingsStore(schema))))
     const path = '/api/settings/voice'
     const loaded = await api.get(path).set('Origin', config.WEB_ORIGIN).expect(200)
@@ -240,7 +242,43 @@ async function run() {
         "UPDATE orders SET status='Processing',updated_at=clock_timestamp() WHERE order_id='ORD-104'",
       )
     })
-    const solo = new ToolSession(store)
+    stage = 'history'
+    const history = historyStore(schema)
+    const session = randomUUID(),
+      call = randomUUID()
+    const stamp = new Date()
+    const measure = async <T>(label: string, task: () => Promise<T>) => {
+      const now = performance.now()
+      const result = await task()
+      console.info('History', label, 'ms', +(performance.now() - now).toFixed(3))
+      return result
+    }
+    const { voice, speed, tone, language, responseLength } = defaults
+    await measure('create', () =>
+      history.create(call, session, stamp, {
+        voice,
+        speed,
+        tone,
+        language,
+        responseLength,
+        customized: false,
+      }),
+    )
+    const line = {
+      speaker: 'customer' as const,
+      text: 'Cancel order, phone digits are five six zero two',
+      seq: 0,
+      at: stamp.toISOString(),
+      interrupted: false,
+    }
+    await measure('append', () =>
+      history.append(call, [
+        line,
+        line,
+        { ...line, seq: 1, speaker: 'aria', text: 'Should I cancel this order?' },
+      ]),
+    )
+    const solo = new ToolSession((req) => store({ ...req, callId: call, session }))
     assert.equal(
       (await lookup(solo, 'ORD-104', '5602', true)).result.outcome,
       'confirmation_required',
@@ -253,6 +291,81 @@ async function run() {
         .result.outcome,
       'cancelled',
     )
+    assert.equal(
+      await measure('finish', () => history.finish(call, 'manual', new Date(), false)),
+      true,
+    )
+    assert.equal(await history.finish(call, 'disconnect', new Date(), false), false)
+    assert.equal(await measure('process', () => history.process(call)), true)
+    assert.equal(await history.process(call), false)
+    const routes = request(createApp(config, log, new Settings(settingsStore(schema)), history))
+    const get = (suffix: string) =>
+      routes
+        .get('/api/calls' + suffix)
+        .set('Origin', config.WEB_ORIGIN)
+        .expect(200)
+    stage = 'history list'
+    const list = await measure('list', () =>
+      get(
+        '?outcome=Cancelled&intent=Cancel%20order&language=English&sentiment=Neutral&size=1&q=ORD-104&date=' +
+          stamp.toISOString().slice(0, 10),
+      ),
+    )
+    assert.equal(list.body.data.rows[0].count, 2)
+    assert.equal(list.body.data.rows[0].lines, undefined)
+    stage = 'history detail'
+    const detail = (await measure('detail', () => get('/' + call))).body.data
+    assert.equal(detail.lines.length, 2)
+    assert.equal(detail.tools.length, 2)
+    assert.equal(detail.tools[1].outcome, 'cancelled')
+    assert.equal(detail.order, 'ORD-104')
+    assert.equal(detail.reason, 'manual')
+    assert.doesNotMatch(JSON.stringify(detail.lines), /five|5602/)
+    assert.equal(
+      await within(
+        async (db) =>
+          (
+            await db.query(
+              'SELECT count(*) FROM transcripts WHERE call_id=$1 AND content LIKE $2',
+              [call, '%five%'],
+            )
+          ).rows[0].count,
+      ),
+      '0',
+    )
+    await measure('summary and classification', async () =>
+      analyze(detail.lines, detail.tools, 'manual'),
+    )
+    await measure('sentiment', async () => sentiment(detail.lines[0].text))
+    stage = 'history handoff'
+    const other = randomUUID(),
+      second = randomUUID()
+    await history.create(other, second, new Date(), {
+      voice,
+      speed,
+      tone,
+      language,
+      responseLength,
+      customized: false,
+    })
+    const another = new ToolSession((req) => store({ ...req, callId: other, session: second }))
+    await lookup(another, 'ORD-103', '9999')
+    another.endTurn()
+    another.input('I need a human', true)
+    await another.execute({
+      name: 'transfer_to_human',
+      args: { reason: 'requested' },
+      id: 'handoff',
+    })
+    await history.finish(other, 'silence', new Date(), false)
+    await history.process(other)
+    const data = await history.detail(other)
+    assert.equal(data?.tools[0]?.status, 'failure')
+    assert.equal(data?.simulated, true)
+    assert.equal(data?.verified, false)
+    assert.equal(data?.lines.length, 0)
+    assert.equal((await get('?size=1&page=2')).body.data.rows[0].id, call)
+    console.info('History persistence passed.')
   } finally {
     if (created) {
       await transaction(async (db) => {

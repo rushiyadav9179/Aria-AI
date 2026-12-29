@@ -109,7 +109,7 @@ describe('transaction safety', () => {
     const handle = client(query)
     expect(await migrate(handle)).toEqual(files.map((f) => f.name))
     expect(await migrate(handle)).toEqual([])
-    expect(history).toHaveLength(3)
+    expect(history).toHaveLength(4)
     history[0]!.checksum = 'changed'
     await expect(migrate(handle)).rejects.toThrow(/history/)
     await expect(migrate(handle, 'public')).rejects.toThrow(/schema/)

@@ -15,7 +15,7 @@ npm.cmd run dev
 
 Open [Aria](http://127.0.0.1:5173) and [API health](http://127.0.0.1:4000/api/health). Use the exact frontend origin to match CORS. Stop with Ctrl+C. After installation use npm.cmd run dev for subsequent launches. npm.cmd ci reproduces the root lockfile on clean checkouts. The isolated prototype requires a separate npm.cmd ci --prefix prototype on a fresh machine.
 
-The page shows the result of a real health request. Refresh the connection to recheck, or retry after an error. Voice Agent opens a real session only after Start Call or Preview. Call History and Analytics remain placeholders. Use synthetic customer information. Confirm free quota before starting a session, including previews. There is no paid fallback.
+The page shows the result of a real health request. Refresh the connection to recheck, or retry after an error. Voice Agent opens a real session only after Start Call or Preview. Call History is available. Analytics remains a placeholder. Use synthetic customer information. Confirm free quota before starting a session, including previews. There is no paid fallback.
 
 ## Environment
 
@@ -141,3 +141,16 @@ Only run these checks with verified free quota. Use headphones in Chrome or Edge
 | run preview -w @aria/web      | Preview the production frontend locally in a second terminal   |
 
 To start a single app, run npm.cmd run build:shared first, then npm.cmd run dev -w @aria/api or npm.cmd run dev -w @aria/web. Use the root commands for coordinated development. Do not run the prototype probe or benchmark as part of routine testing because those contact Gemini.
+
+## Call History
+
+Run npm.cmd run db:migrate on the configured database before using voice calls. Migration 004 is required. Use npm.cmd run db:check and npm.cmd run dev from the project root. In the local web app use synthetic customer information only. Confirm your free allowance before using Gemini.
+
+1. Start a voice call and finish with End Call. Select View call record or open Call History. Previews do not create records.
+2. Refresh after a moment if the call is still active or the summary is pending. History is stored in PostgreSQL and survives a refresh or restart.
+3. Search by call ID, intent or summary. Apply filters for UTC date, language, sentiment, intent or outcome. Times on the page use the browser's local time. Open a call to inspect relative timestamps, initial preferences, verification, analysis and tool events.
+4. Expand Execution details for sanitized inputs, errors and the correlation ID. Escalations are simulated.
+
+No recording of microphone or playback audio is saved. History masks detected credentials and number words, which can also hide harmless details. The live transcript still displays provider text. Free speech can contain personal data that escapes automatic redaction. Avoid sensitive information in calls and searches. Records remain until an authorized retention process removes them. There is no deletion endpoint.
+
+History uses the same local-only access restrictions as settings. Every trusted local demo user can read it. Never expose the demo through a public proxy. Manager authentication, authorization, tenant isolation and retention controls are prerequisites for public access. Analysis runs locally after calls and adds zero Gemini requests. The language, intent and sentiment labels are estimates. See docs/ARCHITECTURE.md for contracts and limitations.
