@@ -1,3 +1,5 @@
+import { Settings } from '../src/settings.js'
+import { defaults } from '@aria/shared'
 import { lookup } from './mock-tools.js'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -20,7 +22,7 @@ afterEach(() => {
   for (const stop of cleanup.splice(0)) stop()
 })
 
-async function setup(env: NodeJS.ProcessEnv = {}, custom?: OpenSession) {
+async function setup(env: NodeJS.ProcessEnv = {}, custom?: OpenSession, settings?: Settings) {
   const server = createServer()
   const config = parseEnv(env)
   const calls: Array<
@@ -39,6 +41,7 @@ async function setup(env: NodeJS.ProcessEnv = {}, custom?: OpenSession) {
         emit({ type: 'ready' })
         return call
       }),
+    settings,
   )
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -189,4 +192,33 @@ it('closes live sessions when the HTTP service shuts down', async () => {
   stop()
   await closed
   expect(calls[0]!.close).toHaveBeenCalledOnce()
+})
+
+it('propagates revisions to both calls without restarting, ignores stale updates and leaves previews alone', async () => {
+  const record = { ...defaults, revision: '1' }
+  const bus = new Settings({ get: async () => record, update: vi.fn() })
+  const { connect, calls } = await setup({}, undefined, bus)
+  const a = await connect(),
+    b = await connect()
+  await connect(true)
+  const start = performance.now()
+  bus.publish({ ...record, tone: 'Formal', speed: 1.3, revision: '3' })
+  bus.publish({ ...record, tone: 'Friendly', revision: '2' })
+  bus.publish({ ...record, tone: 'Empathetic', speed: 0.7, revision: '4' })
+  console.info('two tone dispatches to two mock sessions ms', performance.now() - start)
+  for (const client of [a, b])
+    await vi.waitFor(() =>
+      expect(client.events.at(-1)).toEqual({
+        type: 'settings',
+        speed: 0.7,
+        tone: 'Empathetic',
+        revision: '4',
+      }),
+    )
+  for (const call of calls.slice(0, 2)) {
+    expect(call.tone.mock.calls).toEqual([['Formal'], ['Empathetic']])
+    expect(call.close).not.toHaveBeenCalled()
+  }
+  expect(calls[2]!.tone).not.toHaveBeenCalled()
+  expect(calls).toHaveLength(3)
 })

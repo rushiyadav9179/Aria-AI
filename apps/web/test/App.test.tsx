@@ -26,7 +26,10 @@ it('renders a successful health check', async () => {
   expect(await screen.findByText('API connected')).toBeTruthy()
 })
 it('recovers from a network error on retry', async () => {
-  vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(Error()).mockResolvedValueOnce(healthy()))
+  const health = vi.fn().mockRejectedValueOnce(Error()).mockResolvedValueOnce(healthy())
+  vi.stubGlobal('fetch', (url: string) =>
+    url.endsWith('/health') ? health() : Promise.reject(Error()),
+  )
   render(<App />)
   fireEvent.click(await screen.findByRole('button', { name: 'Retry connection' }))
   expect(await screen.findByText('API connected')).toBeTruthy()

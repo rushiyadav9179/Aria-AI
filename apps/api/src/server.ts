@@ -1,13 +1,15 @@
+import { Settings } from './settings.js'
 import { closeDatabase } from './db/pool.js'
 import { attachVoice } from './voice/relay.js'
 import { createApp } from './app.js'
 import { loadConfig } from './env.js'
 
 const config = loadConfig()
-const server = createApp(config).listen(config.PORT, '127.0.0.1', () => {
+const settings = new Settings()
+const server = createApp(config, undefined, settings).listen(config.PORT, '127.0.0.1', () => {
   console.info('Aria API on http://127.0.0.1:' + config.PORT)
 })
-const closeVoice = attachVoice(server, config)
+const closeVoice = attachVoice(server, config, undefined, settings)
 server.on('error', (error: NodeJS.ErrnoException) => {
   console.error('API failed to start', error.code)
   process.exitCode = 1

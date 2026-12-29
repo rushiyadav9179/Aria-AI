@@ -1,3 +1,5 @@
+import type { Settings } from '../settings.js'
+import type { SavedVoice, SupportedTone } from '@aria/shared'
 import type { Server } from 'node:http'
 import { WebSocket, WebSocketServer } from 'ws'
 import { controlSchema, frameBytes, voicePath, type VoiceEvent } from '@aria/shared'
@@ -10,7 +12,12 @@ import {
   type ProviderEvent,
 } from './gemini.js'
 
-export function attachVoice(server: Server, config: Config, open: OpenSession = openGemini) {
+export function attachVoice(
+  server: Server,
+  config: Config,
+  open: OpenSession = openGemini,
+  settings?: Settings,
+) {
   const hub = new WebSocketServer({
     noServer: true,
     maxPayload: config.VOICE_MAX_MESSAGE_BYTES,
@@ -29,6 +36,24 @@ export function attachVoice(server: Server, config: Config, open: OpenSession = 
   })
   hub.on('connection', (ws) => {
     let live: LiveSession | undefined
+    let currentTone: SupportedTone | undefined
+    let language = config.ARIA_LANGUAGE
+    let latest: SavedVoice | undefined
+    function apply(v: SavedVoice) {
+      if (!ready || closed || preview || !live) return
+      try {
+        if (currentTone !== v.tone) live.tone(v.tone)
+        currentTone = v.tone
+        send({ type: 'settings', revision: v.revision, speed: v.speed, tone: v.tone })
+      } catch {
+        send({ type: 'notice', message: 'Live preference update failed. Start a new call.' })
+      }
+    }
+    const unsubscribe = settings?.subscribe((v) => {
+      if (latest && BigInt(latest.revision) >= BigInt(v.revision)) return
+      latest = v
+      apply(v)
+    })
     let started = false,
       ready = false,
       closed = false,
@@ -60,6 +85,7 @@ export function attachVoice(server: Server, config: Config, open: OpenSession = 
     function cleanup() {
       if (closed) return
       closed = true
+      unsubscribe?.()
       stops.delete(stop)
       clearTimeout(setupTimeout)
       clearTimeout(limit)
@@ -88,9 +114,10 @@ export function attachVoice(server: Server, config: Config, open: OpenSession = 
         type: 'status',
         connection: 'connected',
         call: preview ? 'thinking' : 'listening',
-        language: config.ARIA_LANGUAGE === 'auto' ? undefined : config.ARIA_LANGUAGE,
+        language: language === 'auto' ? undefined : language,
       })
       if (preview) live.preview()
+      else if (latest) apply(latest)
     }
     function emit(event: ProviderEvent) {
       if (closed || ws.readyState !== WebSocket.OPEN) return
@@ -158,14 +185,36 @@ export function attachVoice(server: Server, config: Config, open: OpenSession = 
         if (msg.type === 'start' && !started) {
           started = true
           preview = msg.preview
-          live = await open(config, msg, emit, fail)
+          if (settings && !preview) {
+            let saved
+            try {
+              saved = await settings.store.get()
+            } catch {
+              return finish('Could not load voice settings. Retry the call.')
+            }
+            if (closed) return
+            if (!saved) return finish('Voice settings unavailable.')
+            if (!latest || BigInt(saved.revision) > BigInt(latest.revision)) latest = saved
+            const { voice, tone, responseLength, customInstructions } = latest
+            language = latest.language
+            currentTone = tone
+            live = await open(config, { ...msg, voice, tone }, emit, fail, {
+              language,
+              responseLength,
+              customInstructions,
+            })
+          } else {
+            currentTone = msg.tone
+            live = await open(config, msg, emit, fail)
+          }
           if (closed) {
             live.close()
             return
           }
           activate()
         } else if (ready && live && !preview && msg.type === 'tone') {
-          live.tone(msg.tone)
+          if (currentTone !== msg.tone) live.tone(msg.tone)
+          currentTone = msg.tone
         } else if (
           ready &&
           !preview &&

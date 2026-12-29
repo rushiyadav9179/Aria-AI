@@ -172,10 +172,10 @@ At setup, voice/gemini.ts builds a single instruction for the selected Live voic
 1. Security and the seven mandatory rules in intelligence/policies.ts take precedence.
 2. Verified business information and current backend results are the only source for order facts.
 3. intelligence/prompt.ts supplies Aria’s identity, active conversation context, intent distinctions, clarification and language switching.
-4. intelligence/preferences.ts validates settings with Zod. Auto follows the latest clear turn. English, Hindi or Hinglish can be fixed. Length is short, balanced or detailed. In a future settings adapter map database brief to short and standard to balanced. Existing tone changes use a non-final style note and cannot grant tool access.
+4. intelligence/preferences.ts validates settings with Zod. Auto follows the latest clear turn. English, Hindi or Hinglish can be fixed. The public contract exposes Short and Detailed. The older internal prompt builder retains balanced for compatibility. Existing tone changes use a non-final style note and cannot grant tool access.
 5. Customer requests are last. Spoken “manager” messages have no settings channel.
 
-The server builder accepts one directive per line. Supported forms include “Use simple words”, “Avoid jargon” and one numeric offer such as “Offer: 10% off orders above ₹999”. This is a syntax example only. Unknown lines invalidate the whole custom block. Only canonical wording and validated offer fields enter the prompt. There is no free-text passthrough. No custom manager text is read from the socket or database yet.
+The server builder accepts one directive per line. Supported forms include “Use simple words”, “Avoid jargon” and one numeric offer such as “Offer: 10% off orders above ₹999”. This is a syntax example only. Unknown lines invalidate the whole custom block. Only canonical wording and validated offer fields enter the prompt. There is no free-text passthrough. Production manager instructions come only from the validated PostgreSQL row.
 
 ### What code enforces
 
@@ -199,7 +199,7 @@ The adapter now allows one pending lookup for up to 450 ms. A finished matching-
 
 intelligence/evidence.ts handles spoken letters, digit words, Devanagari, punctuation and selected hundreds forms as strings. The whitelist applies only to lookup authorization. Caller evidence must match both normalized string arguments and the synthetic fixture. Arbitrary paraphrases, numeric JSON and uncertain prefixes fail closed. This cannot establish identity or prevent a model from repeating information already in its context.
 
-ARIA_LANGUAGE selects a server-side prompt preference and is reported on connected status when fixed. Automatic input transcription stays enabled for all preferences. Answer language follows sentence grammar, with a Hindi business-day glossary. The prompt asks for intent clarification on incomplete speech. Existing echo cancellation, noise suppression, gain controls, provider VAD and local thresholds remain unchanged. There is no acoustic evidence to justify tuning them.
+The saved language supplies the prompt preference and is reported on connected status when fixed. ARIA_LANGUAGE remains a fallback for the standalone adapter. Automatic input transcription stays enabled for all preferences. Answer language follows sentence grammar, with a Hindi business-day glossary. The prompt asks for intent clarification on incomplete speech. Existing echo cancellation, noise suppression, gain controls, provider VAD and local thresholds remain unchanged. There is no acoustic evidence to justify tuning them.
 
 The browser owns the idle cycle. The one-second call clock checks a 15-second deadline outside previews, active microphone speech and queued playback. Fresh activity interrupts and resets notices. After the check-in, allow 15 seconds for a reply. Fixed notices use local synthesis only and always appear as transcript lines. Auto notice language uses a script heuristic, so romanized Hindi may select English. A four-second text farewell or speech completion ends the call. Watchdogs bound stalled synthesis. No local voice guarantees the same sound as Gemini. The existing hard session cap still applies independently.
 
@@ -252,3 +252,33 @@ The seed inserts missing fixtures and replaces only exact original demo fingerpr
 Tool execution uses the existing private log table. Legacy call-linked logs retain their foreign key. Session-linked rows require a server session UUID, unique execution correlation UUID and outcome. There are no placeholder call records. Logs record tool, timestamp, status, execution time through the business operation, sanitized presence and verification booleans, outcome, error category and optional simulated reason. They store no provider argument payload, phone suffix, raw transcript, name or order ID. The summary is derived from the recorded reason. Full latency including audit and commit appears in diagnostics. A database outage can prevent durable logging. A sanitized warning includes session and correlation IDs. Replays rejected before execution do not create another business audit row.
 
 The pool uses transaction-local timeouts and a validated schema path in one setup round trip. Integration tests use rollback for ordinary checks. A separate generated schema permits real transaction commits on independent connections, then is removed and checked in finally. Performance observations are in IMPLEMENTATION_PROGRESS.md.
+
+## Phase 6 manager controls
+
+The shared Zod contract supplies validation and the defaults used by React, prompt construction, seeding and reset. The original assessment specifies supported choices and timing. The application chose the defaults in README. PostgreSQL retains the existing singleton. The repository maps brief to short, detailed to detailed and reads any legacy standard as short without rewriting it on unrelated partial edits. No migration is needed.
+
+### REST contract
+
+Send JSON with the configured local browser Origin. The API runs on loopback. The settings router requires a local host, a loopback peer, a matching local origin and no forwarding headers (Forwarded or X-Forwarded-For). It permits 90 requests per minute per process. This is a trusted shared demo. A local client can supply its own headers. Public deployment would require independent identity and authorization.
+
+| Method and path                | Body                                                       | Effect                                     |
+| ------------------------------ | ---------------------------------------------------------- | ------------------------------------------ |
+| GET /api/settings/voice        | None                                                       | Return the current six fields and revision |
+| PATCH /api/settings/voice      | {"revision":"123","changes":{"speed":1.1,"tone":"Formal"}} | Update only supplied fields                |
+| POST /api/settings/voice/reset | {"revision":"123"}                                         | Restore the six defaults only              |
+
+Use the actual returned revision string. Success returns {ok:true,data:{voice,speed,tone,language,responseLength,customInstructions,revision}}. Failure uses {ok:false,error:{code,message}}. Errors include 400 invalid input, 403 origin, 409 conflict, 413 oversized body, 429 rate limit and 503 unavailable. Requests and records are validated strictly. Logs include timing and status without request bodies. Reload after an uncertain write. No automatic replay occurs.
+
+The revision is the exact microsecond timestamp encoded as decimal text. An atomic parameterized UPDATE checks the old revision and advances the timestamp by at least one microsecond. PostgreSQL commits before notification. Unchanged fields survive partial updates. The seed skips existing settings. Call startup retrieves the current row server-side and fails safely on database failure. Previews omit this read. The authoritative settings survive restarts.
+
+### Active calls
+
+Local speed edits post directly to the existing AudioWorklet. The variable analysis hop uses 20 ms synthesis grains and waveform similarity overlap-add to reduce pitch shift. The queue, generation and interrupt path stay intact. Existing synthetic tests check duration and a 230 Hz signal at three rates. Actual voice quality is unverified.
+
+Local tone edits send a validated enum over the active socket. The adapter uses a short user-role sendClientContent note with turnComplete false. Friendly uses warm phrasing, Formal uses precise complete sentences and Empathetic acknowledges the concern. The SDK 3.12.0 method appends context. It provides no acknowledgement of wording compliance or replacement of the initial system prompt. See [Google Live incremental updates](https://ai.google.dev/gemini-api/docs/live-api/capabilities#incremental-updates). There is no separate generation call. Context can consume tokens.
+
+The server publishes committed revisions in-process to active non-preview sessions. A strict settings event contains speed, tone and revision only. The relay suppresses duplicate tone dispatches and both ends ignore older revisions. A different active editor sees the new live values and must reload before editing further. Inactive tabs load on refresh and stale writes return 409. There is no polling or cross-process event transport. Editing speed or tone without saving affects only that call. Saved voice, language, length and approved instructions enter the next call. No control resets the call clock, transcript, verification, confirmation or tool executor.
+
+The shared directive parser accepts the listed phrases and an optional numeric promotion. It rejects the entire block on an unknown line. Only compiled directives enter the lower-priority prompt. Nothing in settings supplies tool evidence or a cancellation grant. The manager can announce an explicit offer under the assessment policy. This never adjusts order amounts.
+
+A preview uses the requested provider voice and a fixed short greeting. The browser starts only an output context. A completed preview caches PCM per voice in page memory before transferring buffers. Replays avoid the network and use the current speed. Refresh clears the cache. Audio and provider errors use the existing cleanup path. Technical diagnostics estimate playback onset from the audio context.

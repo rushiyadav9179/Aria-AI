@@ -18,6 +18,7 @@ export interface View {
   connection: VoiceConnectionStatus
   call: CallStatus
   preview: boolean
+  liveSettings?: string
   muted: boolean
   seconds: number
   lines: Line[]
@@ -54,7 +55,11 @@ const micErrors: Record<string, string> = {
   NotReadableError: 'Microphone unavailable. Close other apps using it and try again.',
 }
 
+const clips = new Map<string, ArrayBuffer[]>()
 export class VoiceSession {
+  private clip: ArrayBuffer[] = []
+  private revision = 0n
+  private startedAt = 0
   private socket?: WebSocket
   private audio = new AudioEngine(
     (data, end) => this.frame(data, end),
@@ -93,6 +98,7 @@ export class VoiceSession {
     private settings: VoiceSettings,
     private update: (view: View) => void,
     private meter: (db: number) => void,
+    private synced?: (revision: string) => void,
   ) {}
   private publish() {
     if (!this.closed) this.update({ ...this.view, metrics: { ...this.view.metrics } })
@@ -101,6 +107,7 @@ export class VoiceSession {
     this.view.events = [...this.view.events.slice(-49), message]
   }
   async start(preview: boolean) {
+    this.startedAt = performance.now()
     this.view.preview = preview
     this.view.connection = 'connecting'
     this.publish()
@@ -109,6 +116,16 @@ export class VoiceSession {
       const rates = await this.audio.start(preview)
       if (this.closed) return
       if (rates) this.view.rates = (rates.track ?? '?') + ' → ' + rates.context + ' → 16000 Hz'
+      const cached = preview && clips.get(this.settings.voice)
+      if (cached) {
+        this.view.connection = 'connected'
+        this.pending = true
+        this.publish()
+        for (const packet of cached) this.audio.push(packet.slice(0))
+        this.audio.flush()
+        this.deadline = window.setTimeout(() => this.close('Preview playback timed out.'), 30000)
+        return
+      }
       const url = new URL(voicePath, this.api)
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
       const ws = (this.socket = new WebSocket(url))
@@ -138,12 +155,9 @@ export class VoiceSession {
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(message))
   }
   change(settings: VoiceSettings) {
+    if (this.view.preview) return
     if (settings.speed !== this.settings.speed) this.audio.setSpeed(settings.speed)
-    if (
-      settings.tone !== this.settings.tone &&
-      this.view.connection === 'connected' &&
-      !this.view.preview
-    )
+    if (settings.tone !== this.settings.tone && this.view.connection === 'connected')
       this.send({ type: 'tone', tone: settings.tone })
     this.settings = settings
   }
@@ -220,6 +234,7 @@ export class VoiceSession {
       if (!this.pending) this.silence.activity()
       this.arrival ??= now
       this.pending = true
+      if (v.preview) this.clip.push(data.slice(0))
       this.audio.push(data)
       return
     }
@@ -233,6 +248,16 @@ export class VoiceSession {
     if (!result.success) return this.close('Unexpected voice server message.')
     const event = result.data
     switch (event.type) {
+      case 'settings': {
+        if (v.preview || BigInt(event.revision) <= this.revision) return
+        this.revision = BigInt(event.revision)
+        if (this.settings.speed !== event.speed) this.audio.setSpeed(event.speed)
+        this.settings = { ...this.settings, speed: event.speed, tone: event.tone }
+        v.liveSettings = event.speed + '× · ' + event.tone
+        this.synced?.(event.revision)
+        this.log('Live settings received · ' + event.speed + '× · ' + event.tone)
+        break
+      }
       case 'status': {
         v.connection = event.connection
         v.call = event.call
@@ -282,6 +307,7 @@ export class VoiceSession {
         if (this.pending) this.audio.flush()
         break
       case 'done':
+        if (v.preview && this.clip.length && this.pending) clips.set(this.settings.voice, this.clip)
         this.earlyText = undefined
         this.rows = {}
         this.drop = false
@@ -326,6 +352,7 @@ export class VoiceSession {
       this.silence.activity()
       v.call = 'listening'
     } else {
+      if (v.preview) this.log('Preview onset estimate · ' + Math.round(at - this.startedAt) + ' ms')
       v.call = 'speaking'
       v.queued = queued
       v.metrics.buffer = this.arrival == null ? null : at - this.arrival

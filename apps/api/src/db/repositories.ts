@@ -2,7 +2,8 @@ import {
   callSchema,
   languageSchema,
   metricsSchema,
-  voiceSettingsSchema,
+  savedVoice,
+  type VoiceSettings,
   type SupportedLanguage,
   type CallStatus,
   type Metrics,
@@ -15,12 +16,10 @@ const orderId = z.string().regex(/^ORD-[0-9]{3,12}$/)
 const digits = z.string().regex(/^[0-9]{4}$/)
 const status = z.enum(['Processing', 'Out for Delivery', 'Shipped', 'Delivered', 'Cancelled'])
 const uuid = z.uuid()
-const settingsSchema = voiceSettingsSchema
-  .extend({
-    responseLength: z.enum(['brief', 'standard', 'detailed']),
-    customInstructions: z.string().max(2000),
-  })
-  .strict()
+const revisionSql = '(extract(epoch from updated_at)*1000000)::bigint::text'
+const columns = `voice,speed::float8 AS speed,tone,language,
+CASE WHEN response_length='detailed' THEN 'detailed' ELSE 'short' END AS "responseLength",
+custom_instructions AS "customInstructions", ${revisionSql} AS revision`
 const updateSchema = z.strictObject({
   status: callSchema,
   language: languageSchema.optional(),
@@ -43,7 +42,7 @@ const executionSchema = z.strictObject({
 })
 
 export type OrderStatus = z.infer<typeof status>
-export type SavedSettings = z.infer<typeof settingsSchema>
+
 export type Customer = { id: string; name: string; created_at: Date }
 export type Product = {
   id: string
@@ -174,20 +173,27 @@ export function repositories(db: Pick<PoolClient, 'query'>) {
     },
     voiceSettings: {
       async get() {
-        const { rows } =
-          await db.query<SavedSettings>(`SELECT voice,speed::float8 AS speed,tone,language,
-         response_length AS "responseLength",custom_instructions AS "customInstructions" FROM voice_settings WHERE singleton`)
-        return rows[0] ? settingsSchema.parse(rows[0]) : null
+        const { rows } = await db.query(`SELECT ${columns} FROM voice_settings WHERE singleton`)
+        return rows[0] ? savedVoice.parse(rows[0]) : null
       },
-      async save(value: SavedSettings) {
-        const v = settingsSchema.parse(value)
-        await db.query(
-          `INSERT INTO voice_settings(voice,speed,tone,language,response_length,custom_instructions)
-         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(singleton) DO UPDATE SET
-         voice=excluded.voice,speed=excluded.speed,tone=excluded.tone,language=excluded.language,
-         response_length=excluded.response_length,custom_instructions=excluded.custom_instructions,updated_at=clock_timestamp()`,
-          [v.voice, v.speed, v.tone, v.language, v.responseLength, v.customInstructions],
+      async update(revision: string, patch: Partial<VoiceSettings>) {
+        const { rows } = await db.query(
+          `UPDATE voice_settings SET
+ voice=coalesce($1,voice),speed=coalesce($2,speed),tone=coalesce($3,tone),language=coalesce($4,language),
+ response_length=coalesce($5,response_length),custom_instructions=coalesce($6,custom_instructions),
+ updated_at=greatest(clock_timestamp(),updated_at+interval '1 microsecond')
+ WHERE singleton AND ${revisionSql}=$7 RETURNING ${columns}`,
+          [
+            patch.voice,
+            patch.speed,
+            patch.tone,
+            patch.language,
+            patch.responseLength === 'short' ? 'brief' : patch.responseLength,
+            patch.customInstructions,
+            revision,
+          ],
         )
+        return rows[0] ? savedVoice.parse(rows[0]) : null
       },
     },
     calls: {

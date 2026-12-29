@@ -1,3 +1,8 @@
+import { defaults } from '@aria/shared'
+import { Settings, settingsStore } from '../src/settings.js'
+import { createApp } from '../src/app.js'
+import { parseEnv } from '../src/env.js'
+import request from 'supertest'
 // Two independent commits are necessary to observe a real row-lock race.
 // Only this run's generated schema is used, then removed in finally.
 import assert from 'node:assert/strict'
@@ -89,6 +94,33 @@ async function run() {
       await seed(db)
     })
     created = true
+    stage = 'isolated settings persistence'
+    const config = parseEnv({})
+    const log = (line: string) => console.info('Settings API ms', JSON.parse(line).durationMs)
+    const api = request(createApp(config, log, new Settings(settingsStore(schema))))
+    const path = '/api/settings/voice'
+    const loaded = await api.get(path).set('Origin', config.WEB_ORIGIN).expect(200)
+    const changes = {
+      voice: 'Aoede',
+      speed: 0.7,
+      tone: 'Empathetic',
+      language: 'Hindi',
+      responseLength: 'detailed',
+      customInstructions: 'Avoid jargon.',
+    } as const
+    const updated = await api
+      .patch(path)
+      .set('Origin', config.WEB_ORIGIN)
+      .send({ changes, revision: loaded.body.data.revision })
+      .expect(200)
+    assert.deepEqual(await settingsStore(schema).get(), {
+      ...changes,
+      revision: updated.body.data.revision,
+    })
+    const begin = performance.now()
+    const reset = await settingsStore(schema).update(updated.body.data.revision, defaults)
+    console.info('Settings database transaction ms', Math.round(performance.now() - begin))
+    assert.deepEqual(reset, { ...defaults, revision: reset?.revision })
     stage = 'fixture verification'
     await within(async (db) => {
       for (const [id, name, digits, item, value, payment, status, note] of samples) {

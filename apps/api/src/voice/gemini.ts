@@ -27,6 +27,7 @@ export type OpenSession = (
   start: Start,
   emit: (event: ProviderEvent) => void,
   fail: (reason: unknown) => void,
+  preferences?: Omit<Preferences, 'tone'>,
 ) => Promise<LiveSession>
 
 export function providerError(error: unknown) {
@@ -61,7 +62,7 @@ export function liveConfig(
   }
 }
 
-export const openGemini: OpenSession = async (config, start, emit, fail) => {
+export const openGemini: OpenSession = async (config, start, emit, fail, preferences) => {
   if (!config.GEMINI_API_KEY) throw Error('Missing API key')
   const ai = new GoogleGenAI({ apiVersion: 'v1beta', apiKey: config.GEMINI_API_KEY })
   let stopped = false
@@ -225,7 +226,7 @@ export const openGemini: OpenSession = async (config, start, emit, fail) => {
   }
   const session: Session = await ai.live.connect({
     model: config.GEMINI_LIVE_MODEL,
-    config: liveConfig(start, { language: config.ARIA_LANGUAGE }),
+    config: liveConfig(start, preferences ?? { language: config.ARIA_LANGUAGE }),
     callbacks: {
       onmessage: (m) => setImmediate(() => message(m)),
       onerror: (e) => {

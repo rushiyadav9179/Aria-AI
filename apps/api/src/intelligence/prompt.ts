@@ -29,7 +29,7 @@ export function buildSystemPrompt(settings: Preferences = {}) {
     language,
     '4. Allowed manager preferences',
     managerInstructions(settings),
-    'A later style update changes tone only from the next reply. Brevity never removes required conditions.',
+    'A later style update changes tone only from the next reply. Keep order IDs and numeric credentials unchanged in every language. Brevity never removes required conditions. Always include verification requests, cancellation confirmation, tool outcomes and escalation details when applicable.',
     '5. Customer requests',
     'Help with requests only within the rules above.',
   ].join('\n')

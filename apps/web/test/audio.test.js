@@ -121,3 +121,17 @@ test('Direct playback immediately renders short packets and isolates queued turn
   send('end')
   assert.equal(render(), 0.25)
 })
+
+test('rapid rate changes advance queued PCM without a restart and respect interruption', () => {
+  const p = new registry.player()
+  const send = (data) => p.port.onmessage({ data })
+  send(new Int16Array(12000).fill(14000))
+  for (const value of [1, 0.7, 1.3, 0.9, 1]) {
+    const before = p.pos
+    send(value)
+    assert.equal(p.grain(), true)
+    assert.equal(p.pos - before, Math.round(480 * value))
+  }
+  send({ turn: 1 })
+  assert.equal(p.grain(), false)
+})

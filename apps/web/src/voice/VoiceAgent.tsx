@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
-import { AudioLines, Mic, MicOff, Phone, PhoneOff, Play } from 'lucide-react'
-import { toneSchema, voiceSettingsSchema } from '@aria/shared'
+import { AudioLines, Mic, MicOff, Phone, PhoneOff } from 'lucide-react'
+import { toneSchema } from '@aria/shared'
+import { ManagerPanel } from './ManagerPanel'
 import { useVoice } from './useVoice'
 
 const time = (n: number) =>
@@ -11,7 +12,8 @@ const button =
 const card = 'rounded-2xl border border-stone-200 bg-white p-5 sm:p-6'
 
 export function VoiceAgent({ api }: { api: string }) {
-  const { view: v, settings, start, end, mute, change, meter } = useVoice(api)
+  const manager = useVoice(api)
+  const { view: v, settings, start, end, mute, change, meter } = manager
   const connected = v.connection === 'connected'
   const busy = connected || v.connection === 'connecting'
   const transcript = useRef<HTMLDivElement>(null)
@@ -79,6 +81,7 @@ export function VoiceAgent({ api }: { api: string }) {
               </button>
             ) : (
               <button
+                disabled={manager.loading || manager.dirty || manager.stale}
                 onClick={() => start()}
                 className={button + ' flex-1 bg-teal-800 text-white hover:bg-teal-900'}
               >
@@ -96,6 +99,11 @@ export function VoiceAgent({ api }: { api: string }) {
               {v.muted ? 'Unmute' : 'Mute'}
             </button>
           </div>
+          {!busy && (manager.dirty || manager.stale) && (
+            <a className="mb-3 block text-teal-800 underline" href="#manager">
+              Save or reload settings before starting
+            </a>
+          )}
           <label className="flex items-center gap-3 text-stone-600">
             Mic level
             <meter
@@ -109,34 +117,26 @@ export function VoiceAgent({ api }: { api: string }) {
             />
           </label>
           <hr className="my-5 border-stone-200" />
-          <label htmlFor="voice" className="font-semibold">
-            Voice
-          </label>
-          <div className="mt-2 flex gap-2">
-            <select
-              id="voice"
-              className="min-w-0 flex-1 rounded-lg border border-stone-300 px-3"
-              disabled={busy}
-              value={settings.voice}
-              onChange={(e) =>
-                change({ voice: voiceSettingsSchema.shape.voice.parse(e.target.value) })
-              }
-            >
-              {voiceSettingsSchema.shape.voice.options.map((x) => (
-                <option key={x}>{x}</option>
-              ))}
-            </select>
-            <button
-              className={button + ' border border-stone-300'}
-              disabled={busy}
-              onClick={() => start(true)}
-            >
-              <Play size={15} aria-hidden />
-              Preview
-            </button>
+          <div className="flex items-center justify-between">
+            <h2 className="font-semibold">Voice controls</h2>
+            <a href="#manager" className="text-teal-800 underline">
+              All settings
+            </a>
           </div>
-          <p className="mt-1 text-xs text-stone-600">Changing voice requires a new call.</p>
-          <fieldset className="my-5" disabled={busy && (!connected || v.preview)}>
+          <p className="mt-1 text-xs text-stone-600">
+            {connected && !v.preview
+              ? 'Live · Speed now, tone requested for next reply'
+              : 'Save below to use on future calls'}
+          </p>
+          <fieldset
+            className="my-5"
+            disabled={
+              manager.loading ||
+              manager.stale ||
+              !manager.loaded ||
+              (busy && (!connected || v.preview))
+            }
+          >
             <legend className="mb-2 font-semibold">Tone</legend>
             <div className="flex rounded-lg border border-stone-300">
               {toneSchema.options.map((t) => (
@@ -163,6 +163,12 @@ export function VoiceAgent({ api }: { api: string }) {
             className="mt-2 w-full accent-teal-800"
             type="range"
             id="speed"
+            disabled={
+              manager.loading ||
+              manager.stale ||
+              !manager.loaded ||
+              (busy && (!connected || v.preview))
+            }
             min={0.7}
             max={1.3}
             step={0.1}
@@ -200,6 +206,7 @@ export function VoiceAgent({ api }: { api: string }) {
           </p>
         </div>
       </div>
+      <ManagerPanel manager={manager} busy={busy} />
       {v.order && (
         <p
           role="status"
@@ -234,7 +241,7 @@ export function VoiceAgent({ api }: { api: string }) {
             'Clipped samples': v.clips,
             'Track → context → PCM': v.rates,
             'Queue at onset': v.queued + ' ms',
-            'Playback mode': settings.speed === 1 ? 'Direct' : 'Pitch preserving',
+            'Playback mode': settings.speed === 1 ? 'Direct' : 'Overlap-add stretch',
           }).map(([label, value]) => (
             <div key={label}>
               <dt className="text-stone-600">{label}</dt>

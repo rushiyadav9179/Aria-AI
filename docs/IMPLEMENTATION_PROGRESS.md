@@ -6,7 +6,7 @@ Checkpoint 1504414 contains the reference prototype. It captures 16 kHz mono PCM
 
 ## Proposed internal roadmap, Phases 0–14
 
-This is the team’s proposed sequence. Datastraw has not supplied an official roadmap. Phase 5 is the current stopping point. Phases 6–14 require approval.
+This is the team’s proposed sequence. Datastraw has not supplied an official roadmap. Phase 6 is the current stopping point. Phases 7–14 require approval.
 
 | Phase | Scope                                                                        | Status                               |
 | ----- | ---------------------------------------------------------------------------- | ------------------------------------ |
@@ -16,7 +16,7 @@ This is the team’s proposed sequence. Datastraw has not supplied an official r
 | 3     | PostgreSQL database and synthetic business data on Neon                      | Implemented and verified             |
 | 4     | Aria intelligence, seven mandatory policies and guardrails                   | Implemented, live validation pending |
 | 5     | Database-backed order lookup, cancellation and human handoff                 | Implemented, live validation pending |
-| 6     | Manager settings UI and persistence                                          | Proposed                             |
+| 6     | Manager settings UI and persistence                                          | Implemented, live validation pending |
 | 7     | Define data retention and persistence requirements                           | Proposed                             |
 | 8     | Implement approved storage contracts                                         | Proposed                             |
 | 9     | Develop call history                                                         | Proposed                             |
@@ -149,4 +149,16 @@ Neon Free samples in milliseconds from the final isolated run, rounded to whole 
 
 The earlier isolated run measured 384–400 ms for successful lookups and 491 ms for a sequential cancellation. Network variation and cold acquisition matter. These are observed tool costs, not a voice latency guarantee. During a call diagnostics also include any wait for transcript evidence after the tool request. Actual provider, speech and playback latency remains unmeasured.
 
-Topics for the candidate to explain independently include retaining fixture history, transaction boundaries, session-only consent, behavior after uncertain commits and limiting what a simulated handoff discloses. No personal decisions file was written. Phase 6 has not started.
+Topics for the candidate to explain independently include retaining fixture history, transaction boundaries, session-only consent, behavior after uncertain commits and limiting what a simulated handoff discloses. No personal decisions file was written. This completed the Phase 5 implementation checkpoint.
+
+## Phase 6 validation
+
+Started at a47a9b7. The original assessment specifies Short and Detailed. The seeded baseline supplies defaults. The existing voice_settings singleton and updated_at support conditional updates and reset without a migration. No official demonstration orders were changed. No credentials, dependencies, billing or additional services were introduced.
+
+The 257-test baseline increased to 286 including 14 shared, 233 API, 26 web and 13 prototype tests. Regression coverage includes simulated Gemini, authorization through tone changes, stale revisions, concurrent sessions, preview replay, idle handling, interruptions and synthetic pitch checks. The database connection and all three migration checks passed. The rollback-only and isolated-commit integration suites passed and removed their temporary data. The production build retains two Rollup warnings about Zod annotations.
+
+Isolated Neon Free observations in milliseconds were 266 for GET, 276 for PATCH and 239 for a separate settings update including transaction setup and commit. These are single observations. In muted Chrome with a simulated provider the slider took about 0.3 ms from input to posting the worklet message. A tone click reached the mock adapter over loopback in about 1 ms using wall-clock timestamps. Preview onset estimates were 832 ms with a fake PCM session and 49 ms cached. These exclude real Gemini behavior and do not establish audible latency.
+
+Playwright checked the compiled app with a fake microphone and an in-memory settings store. Save, reload, validation, preview replay, active controls and reset passed. The call stayed connected and both test sessions closed. Widths of 320, 375, 768 and 1280 pixels showed no horizontal overflow. A missing favicon caused two initial 404s and was fixed. The final console was clean. The health retry mock now accounts for an independent settings request. A heartbeat test timed out during concurrent builds and passed on a standalone rerun.
+
+No Gemini quota or physical audio was used. Phase 4.2 and Phase 5 physical results remain 6/10 and 4/8 respectively. Speech recognition, cancellation readback and simulated handoff verification remain open. Phase 4.3 audio work stays deferred. Follow docs/REQUIREMENTS.md for retests. Phase 7 has not started.

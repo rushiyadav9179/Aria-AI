@@ -1,3 +1,4 @@
+import { Settings, settingsRoutes } from './settings.js'
 import express, { type ErrorRequestHandler } from 'express'
 import cors from 'cors'
 import helmet from 'helmet'
@@ -11,6 +12,7 @@ function failure(code: string, message: string): ApiError {
 export function createApp(
   config: Pick<Config, 'WEB_ORIGIN'>,
   log: (entry: string) => void = console.info,
+  settings = new Settings(),
 ) {
   const app = express()
   app.disable('x-powered-by')
@@ -29,8 +31,9 @@ export function createApp(
     next()
   })
   app.use(helmet())
-  app.use(cors({ origin: config.WEB_ORIGIN, methods: ['GET'] }))
+  app.use(cors({ origin: config.WEB_ORIGIN, methods: ['GET', 'PATCH', 'POST'] }))
   app.use(express.json({ limit: '32kb' }))
+  app.use('/api/settings/voice', settingsRoutes(config.WEB_ORIGIN, settings))
   app.get('/api/health', (_req, res) => {
     res.json(healthSchema.parse({ ok: true, data: { service: 'aria-api', status: 'healthy' } }))
   })

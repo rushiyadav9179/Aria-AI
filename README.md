@@ -30,7 +30,7 @@ Keep the ignored root .env local. Do not overwrite an existing file. Shell varia
 | GEMINI_LIVE_MODEL | gemini-3.1-flash-live-preview, selected at session setup                      |
 | VITE_API_URL      | http://127.0.0.1:4000 without /api. Update with PORT.                         |
 
-DATABASE_URL is a backend-only variable required for the database commands. It has no default.
+DATABASE_URL is a backend-only variable required for database commands, settings and call setup. It has no default.
 
 The API uses these optional numeric limits from the same root file. VOICE_MAX_CONNECTIONS defaults to 4, VOICE_MAX_MESSAGE_BYTES to 4096, VOICE_MESSAGES_PER_SECOND to 120, VOICE_SESSION_SECONDS to 600 and VOICE_HEARTBEAT_SECONDS to 15. A microphone message must always contain exactly 640 bytes.
 
@@ -71,15 +71,32 @@ These are the initial section 5 assessment fixtures. Each listed item is one ord
 
 The API verifies caller speech and Zod-validated tool fields against Neon. get_order_details returns verified order facts. cancel_order persists a cancellation only after an explicit cancellation request, verified Processing order, spoken order readback and a separate clear yes. A confirmed cancellation is durable. Reseeding preserves it. Use an isolated database for a positive physical cancellation test.
 
-transfer_to_human records a simulated handoff and displays the reason, summary and available verified identity. No representative is contacted. Technical diagnostics show tool outcomes and timing. Tool calls use a transaction and a sanitized session audit. Ordinary policy replies and previews do not query PostgreSQL. A database error cannot fall back to mock orders.
+transfer_to_human records a simulated handoff and displays the reason, summary and available verified identity. No representative is contacted. Technical diagnostics show tool outcomes and timing. Tool calls use a transaction and a sanitized session audit. Call setup reads preferences once. Ordinary policy replies and previews do not query PostgreSQL. A database error cannot fall back to mock orders.
 
 See [architecture](docs/ARCHITECTURE.md#phase-5-live-tools), [physical tests](docs/REQUIREMENTS.md#phase-5-physical-tests) and [measured results](docs/IMPLEMENTATION_PROGRESS.md#phase-5-validation). Phase 4.2 passed 6 of 10 physical scenarios. Audio corrections are deferred to Phase 4.3.
 
-Existing tone controls remain live. Language, length and restricted custom instructions are server builder options only. The manager UI, saved preferences and persistent call history are pending. Use npm.cmd test for offline validation. Only try physical calls after checking free quota.
+## Manager settings
+
+Open Voice Agent and select All settings. The demo uses a single shared PostgreSQL row. Use the exact local origin above. There is no manager authentication. Do not publish or reverse proxy this API. On a fresh empty database run npm.cmd run db:migrate and npm.cmd run db:seed once before calling.
+
+| Control             | Default     | Options and timing                                                     |
+| ------------------- | ----------- | ---------------------------------------------------------------------- |
+| Speed               | 1.0×        | 0.7–1.3× in the current audio queue                                    |
+| Tone                | Friendly    | Friendly, Formal or Empathetic. A style request targets the next reply |
+| Voice               | Kore        | Kore or Aoede, next call                                               |
+| Language            | Auto-detect | Auto-detect, English, Hindi or Hinglish, next call                     |
+| Reply length        | Short       | Short or Detailed, next call                                           |
+| Custom instructions | Empty       | Up to 2,000 characters, next call                                      |
+
+Try speed or tone during a call. Save settings commits the changes and shares the live pair with active calls on this API. Save or reload edits before starting another call. If another tab saved first, reload the saved version before editing. Reset to defaults immediately saves just the voice controls. Reloading discards local edits. Check for Saved before leaving Voice Agent. Navigating to another workspace page still ends the call.
+
+Use one supported directive per line. Try “Keep responses polite and avoid technical terminology”, “Avoid jargon”, “Use simple words” or one explicit manager offer such as “Offer: 10% off orders above ₹999”. This is an example, not an active promotion. Arbitrary instructions are rejected, including policy changes. Never enter personal data or credentials.
+
+Preview uses a short Gemini Live session without microphone input or tools and consumes provider quota. Stop with Stop voice sample or Stop preview. Completed samples are reused in this page's memory by voice until refresh. Finish a call before previewing. Confirm free quota first. The audio worklet uses waveform overlap to limit pitch changes. Physical intelligibility and tone compliance still need testing. See docs/ARCHITECTURE.md for API details.
 
 ### Phase 4.2 voice verification
 
-Automatic language selection is the default. To exercise a fixed manager preference for this process, set $env:ARIA_LANGUAGE = 'Hindi' in PowerShell before starting the API. English, Hinglish and auto are also valid. Return to auto before the multilingual tests. No manager UI or settings database read is required.
+Automatic language selection is the default. Save Hindi under Language, then start a new call. Save Auto-detect before multilingual tests. The saved preference takes precedence over ARIA_LANGUAGE in production calls.
 
 For a tracking lookup, say “Track my order”, then “ORD103”, then “Phone number is 1177.” If Aria is unsure what you need, repeat the tracking request. For uncertain prefixes, spell the complete ID again. A bare yes never confirms a guessed ID. No more than three lookup attempts are allowed per call. All six official IDs are supported.
 

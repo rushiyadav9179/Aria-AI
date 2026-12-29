@@ -71,11 +71,14 @@ async function run() {
       const original = await repo.voiceSettings.get()
       assert.ok(original)
       const changed = {
-        ...original,
         speed: 0.8,
-        customInstructions: "Use the customer's language.",
+        customInstructions: 'Use simple words.',
       }
-      await repo.voiceSettings.save(changed)
+      const saved = await repo.voiceSettings.update(original.revision, changed)
+      assert.ok(saved)
+      assert.deepEqual(saved, { ...original, ...changed, revision: saved.revision })
+      assert.notEqual(saved.revision, original.revision)
+      assert.equal(await repo.voiceSettings.update(original.revision, { speed: 1 }), null)
       await db.query('UPDATE products SET price_paise=$1 WHERE id=$2', [
         12345,
         items[0]!.product_id,
@@ -92,7 +95,7 @@ async function run() {
       assert.deepEqual(await repo.orderItems.list(order.order_id), items)
       assert.equal((await repo.customers.get(order.customer_id))?.name, 'Test edit')
       assert.equal((await repo.products.get(items[0]!.product_id))?.price_paise, 12345)
-      assert.deepEqual(await repo.voiceSettings.get(), changed)
+      assert.deepEqual(await repo.voiceSettings.get(), saved)
       stage = 'call, transcript and tool repositories'
       const call = await repo.calls.create('Hindi')
       assert.equal((await repo.calls.update(call.id, { status: 'speaking' }))?.status, 'speaking')

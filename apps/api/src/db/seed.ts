@@ -1,3 +1,4 @@
+import { defaults } from '@aria/shared'
 import type { PoolClient } from 'pg'
 import { MigrationError } from './pool.js'
 
@@ -174,9 +175,17 @@ export async function seed(db: PoolClient) {
     )
     counts.items++
   }
-  const settings =
-    await db.query(`INSERT INTO voice_settings(voice,speed,tone,language,response_length)
- VALUES('Kore',1,'Friendly','auto','brief') ON CONFLICT(singleton) DO NOTHING`)
+  const settings = await db.query(
+    `INSERT INTO voice_settings(voice,speed,tone,language,response_length)
+ VALUES($1,$2,$3,$4,$5) ON CONFLICT(singleton) DO NOTHING`,
+    [
+      defaults.voice,
+      defaults.speed,
+      defaults.tone,
+      defaults.language,
+      defaults.responseLength === 'short' ? 'brief' : 'detailed',
+    ],
+  )
   counts.settings = settings.rowCount ?? 0
   return counts
 }

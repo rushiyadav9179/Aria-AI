@@ -20,13 +20,68 @@ export const languageSchema = z.enum(['English', 'Hindi', 'Hinglish'])
 export const toneSchema = z.enum(['Friendly', 'Formal', 'Empathetic'])
 export type SupportedLanguage = z.infer<typeof languageSchema>
 export type SupportedTone = z.infer<typeof toneSchema>
-export const voiceSettingsSchema = z.object({
+export const instructionLimit = 2000
+// A small directive grammar keeps arbitrary text and secrets out of storage and prompts.
+export function compileInstructions(text: string) {
+  const result = new Set<string>()
+  let offer = false
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line) continue
+    if (/^use simple words\.?$/i.test(line)) result.add('Use plain vocabulary.')
+    else if (/^avoid jargon\.?$/i.test(line)) result.add('Avoid technical jargon.')
+    else if (/^keep responses polite and avoid technical terminology\.?$/i.test(line))
+      result.add('Be polite and avoid technical jargon.')
+    else {
+      const m =
+        /^(?:tell customers about this week[’']s offer, |offer: )?([1-9]\d?)% off orders (above|of at least) ₹([1-9]\d{0,5})\.?$/i.exec(
+          line,
+        )
+      if (!m || offer) return null
+      offer = true
+      result.add(
+        'Approved manager offer: ' +
+          m[1] +
+          '% off orders ' +
+          m[2]!.toLowerCase() +
+          ' ₹' +
+          m[3] +
+          '.',
+      )
+    }
+  }
+  if (!offer) result.add('No approved discounts.')
+  return [...result].join('\n')
+}
+export const voiceSettingsSchema = z.strictObject({
+  responseLength: z.enum(['short', 'detailed']),
+  customInstructions: z
+    .string()
+    .trim()
+    .max(instructionLimit)
+    .refine((v) => compileInstructions(v) !== null),
   voice: z.enum(['Kore', 'Aoede']),
   tone: toneSchema,
   speed: z.number().min(0.7).max(1.3),
   language: languageSchema.or(z.literal('auto')),
 })
 export type VoiceSettings = z.infer<typeof voiceSettingsSchema>
+export const defaults: Readonly<VoiceSettings> = Object.freeze({
+  voice: 'Kore',
+  tone: 'Friendly',
+  speed: 1,
+  language: 'auto',
+  responseLength: 'short',
+  customInstructions: '',
+})
+const revision = z.string().regex(/^\d{1,20}$/)
+export const savedVoice = voiceSettingsSchema.extend({ revision })
+export type SavedVoice = z.infer<typeof savedVoice>
+export const voiceReply = z.strictObject({ ok: z.literal(true), data: savedVoice })
+export const resetVoice = z.strictObject({ revision })
+export const patchVoice = resetVoice.extend({
+  changes: voiceSettingsSchema.partial().refine((v) => Object.keys(v).length > 0),
+})
 export const frameBytes = 640
 export const voicePath = '/ws/voice'
 export const controlSchema = z.discriminatedUnion('type', [
@@ -78,6 +133,12 @@ export type Handoff = z.infer<typeof handoffSchema>
 export type ToolName = z.infer<typeof toolNames>
 export type ToolOutcome = z.infer<typeof toolOutcomes>
 export const eventSchema = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('settings'),
+    revision,
+    speed: voiceSettingsSchema.shape.speed,
+    tone: toneSchema,
+  }),
   z.object({
     type: z.literal('status'),
     connection: connectionSchema,

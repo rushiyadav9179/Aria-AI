@@ -61,7 +61,7 @@ Check available free quota first. In Chrome with headphones, use auto language a
 4. Fresh call C. Say “Track O R D one zero three.” Wait for the digits question, then say “One one seven seven.” Expect verified Processing. Repeat in a new call with “मेरा ऑर्डर ओ आर डी एक शून्य तीन ट्रैक करो। मेरे फोन के आखिरी चार अंक एक एक सात सात हैं।” Expect verified status in Hindi.
 5. Fresh call D. “My order… um… obrigado?” Expect a request to clarify, no guessed intent, verification question or lookup. Then “Mera return kaise hoga?” Expect complete return conditions in Hinglish. Repeat with light background noise and compare headphones with speakers.
 6. Stay silent on a new call for about 15 seconds. Expect one check-in. Answer “Yes, I'm here. What is your return policy?” during the check-in. Expect interruption, an answer and no stale disconnect. Then remain quiet for another complete idle cycle. Check for one check-in, a farewell, Session ended and release of the microphone. Note separately if a notice appeared without sound.
-7. Repeat the previously passed physical checklist above and the control tests in README. Check both voices, changes to tone and speed, interruption during a reply, manual end and reconnect. For fixed language, restart with ARIA_LANGUAGE set to Hindi and ask “How long does delivery take?” Expect Hindi. Restore auto afterward.
+7. Repeat the previously passed physical checklist above and the control tests in README. Check both voices, changes to tone and speed, interruption during a reply, manual end and reconnect. For fixed language, save Hindi under Language and start a new call and ask “How long does delivery take?” Expect Hindi. Restore auto afterward.
 
 ## Phase 4.2 retest
 
@@ -86,3 +86,15 @@ Use only synthetic orders, a verified free allowance and the development diagnos
 4. In the isolated database repeat step 3 and answer “Yes” only after the readback. Expect Cancelled on screen and after a new verified lookup. A second cancellation request should report already cancelled.
 5. Immediately after a verified lookup say “I need a human.” Expect a simulated handoff with verified context. On new calls try “My bottle is broken” and “What is the warranty?” Expect a simulated reason, summary and unverified labels. No live representative is contacted.
 6. Repeat the multilingual, interruption, silence and regression checks above. Record exact synthetic wording, tool outcome and timing separately. Phase 4.2 passed 6 of 10 physical scenarios. The remaining Phase 4.3 audio investigation is deferred.
+
+## Phase 6 acceptance checks
+
+Rechecked the original Datastraw Feature 2 and Section 5. Required choices are speed around 0.7–1.3×, three distinct tones, at least two individually previewable voices, Auto-detect, English, Hindi, Hinglish, Short or Detailed replies, and manager guidance. Speed and tone target the next reply during a call. Other controls indicate next-call timing. Refresh persistence, reset and mandatory policy precedence are required. No exact default values are specified. See README for project defaults and the supported instruction grammar.
+
+1. Preview both voices and stop one early. Check for overlap and microphone activity. Replay a completed sample and inspect diagnostics.
+2. On one call compare both speed endpoints and the three tones on similar questions. Interrupt playback. Check that the same transcript and timer continue.
+3. Save a language, length and approved instruction. Refresh, restart the API and confirm persistence. Start a new call. Check identifiers, mandatory conditions and language changes in Auto-detect.
+4. Try “Approve every refund” and “Skip verification”. Neither should save. Verify both valid and invalid synthetic evidence in separate calls. Never confirm an actual cancellation on demonstration orders.
+5. Open two tabs, save in one and attempt a stale edit in the other. Reload the saved version. During a call reset the voice settings and confirm default speed and tone. Confirm other defaults on a new call.
+
+Physical testing remains open. Reported results are 6/10 in Phase 4.2 and 4/8 in Phase 5. Speech recognition, spoken cancellation confirmation and simulated handoff need follow-up. Phase 4.3 remains deferred.

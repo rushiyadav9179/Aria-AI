@@ -422,6 +422,8 @@ it('correlates cancellation and simulated handoff with provider ids and withhold
       turnComplete: true,
     },
   })
+  session.tone('Formal')
+  session.tone('Empathetic')
   await input('Yes.', true)
   await receive({
     toolCall: {
