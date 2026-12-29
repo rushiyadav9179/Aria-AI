@@ -1,27 +1,45 @@
-import { useEffect, useRef } from 'react'
-import { AudioLines, Mic, MicOff, Phone, PhoneOff } from 'lucide-react'
-import { toneSchema } from '@aria/shared'
-import { ManagerPanel } from './ManagerPanel'
-import { useVoice } from './useVoice'
+import { languageSchema, voiceSettingsSchema } from '@aria/shared'
+import { useEffect, useRef, type MouseEventHandler } from 'react'
+import {
+  Mic,
+  MicOff,
+  Phone,
+  PhoneOff,
+  MessagesSquare,
+  Timer,
+  ChevronDown,
+  PackageOpen,
+  Languages,
+} from 'lucide-react'
+import type { useVoice } from './useVoice'
+import { Botanical } from './Botanical'
 
+// Public, synthetic assessment examples only. Current status comes from verified tools.
+const examples = [
+  ['ORD-101', '4321', 'Vitamin C Serum (30ml)'],
+  ['ORD-102', '8890', 'Hydrating Sunscreen SPF 50'],
+  ['ORD-103', '1177', 'Green Tea Face Wash + Toner'],
+  ['ORD-104', '5602', 'Night Repair Cream'],
+  ['ORD-105', '7345', 'Skincare Gift Box'],
+  ['ORD-106', '2468', 'Rose Toner (glass bottle)'],
+]
 const time = (n: number) =>
   String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0')
 const ms = (n: number | null) => (n == null ? '—' : Math.round(n) + ' ms')
-const button =
-  'inline-flex items-center justify-center rounded-lg px-3 min-h-11 gap-2 font-medium disabled:opacity-45 disabled:cursor-not-allowed'
-const card = 'rounded-2xl border border-stone-200 bg-white p-5 sm:p-6'
 
 export function VoiceAgent({
-  api,
+  manager,
+  busy,
   openRecord,
+  openManager,
 }: {
-  api: string
-  openRecord?: (id: string) => void
+  manager: ReturnType<typeof useVoice>
+  busy: boolean
+  openRecord: (id: string) => void
+  openManager: MouseEventHandler<HTMLAnchorElement>
 }) {
-  const manager = useVoice(api)
-  const { view: v, settings, start, end, mute, change, meter } = manager
+  const { view: v, settings, start, end, mute, meter } = manager
   const connected = v.connection === 'connected'
-  const busy = connected || v.connection === 'connecting'
   const transcript = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const el = transcript.current
@@ -39,188 +57,138 @@ export function VoiceAgent({
           : v.call === 'ended'
             ? 'Session ended'
             : 'Ready to call'
+
+  const blocked = manager.dirty || manager.stale
   return (
-    <section aria-labelledby="voice-title" className="mt-6 text-sm">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <h1 id="voice-title" className="text-2xl font-semibold">
-          Voice Agent
-        </h1>
-        <div className="flex items-center gap-3 text-stone-600">
-          <span className="flex items-center gap-2 capitalize">
-            <span
-              className={
-                'size-2 rounded-full ' +
-                (connected ? 'bg-emerald-600' : busy ? 'bg-amber-500' : 'bg-stone-400')
-              }
-            />
-            {v.connection}
-          </span>
-          <span className="font-mono tabular-nums">{time(v.seconds)}</span>
-        </div>
-      </div>
-      {!busy && v.callId && openRecord && (
-        <button
-          className={button + ' mb-4 bg-teal-50 text-teal-900'}
-          onClick={() => openRecord(v.callId!)}
-        >
-          View call record
-        </button>
-      )}
-      {v.error && (
-        <p
-          role="alert"
-          className="mb-4 rounded-xl border border-red-200 bg-red-50 p-4 text-red-900"
-        >
-          {v.error}
-        </p>
-      )}
-      <div className="grid items-stretch gap-5 md:grid-cols-[minmax(340px,2fr)_3fr]">
-        <div className={card}>
-          <div className="flex items-center justify-center gap-3 py-3">
-            <span className="grid size-12 place-items-center rounded-full bg-teal-50 text-teal-800">
-              <AudioLines aria-hidden />
-            </span>
-            <p aria-live="polite" className="text-xl font-semibold capitalize">
-              {state}
-            </p>
+    <section aria-labelledby="voice-title">
+      <div className="call-layout">
+        <div className="studio">
+          <Botanical />
+          <div
+            className="orb"
+            data-state={connected && !v.muted ? v.call : 'idle'}
+            aria-hidden="true"
+          >
+            {[9, 20, 32, 22, 44, 30, 17, 26, 10].map((height, i) => (
+              <i key={i} style={{ height, animationDelay: i * -0.19 + 's' }} />
+            ))}
           </div>
-          <div className="my-4 flex gap-2">
+          <h1 id="voice-title">
+            Talk to <em>Aria</em>
+          </h1>
+          <p className="intro">Your Aura Skincare voice assistant</p>
+          <div className="state">
+            <span aria-live="polite">{v.muted ? 'Muted' : state}</span>
+            <span className="tabular-nums">{time(v.seconds)}</span>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2">
             {busy ? (
-              <button
-                onClick={end}
-                className={button + ' flex-1 bg-red-700 text-white hover:bg-red-800'}
-              >
-                <PhoneOff size={17} aria-hidden />
+              <button className="dial hangup" onClick={end}>
+                <PhoneOff size={19} />
                 {v.preview ? 'Stop preview' : 'End Call'}
               </button>
             ) : (
               <button
-                disabled={manager.loading || manager.dirty || manager.stale}
+                className="dial"
                 onClick={() => start()}
-                className={button + ' flex-1 bg-teal-800 text-white hover:bg-teal-900'}
+                disabled={blocked || manager.loading}
               >
-                <Phone size={17} aria-hidden />
+                <Phone size={19} />
                 Start Call
               </button>
             )}
-            <button
-              onClick={mute}
-              disabled={!connected || v.preview}
-              aria-pressed={v.muted}
-              className={button + ' border border-stone-300'}
-            >
-              {v.muted ? <MicOff size={17} aria-hidden /> : <Mic size={17} aria-hidden />}
-              {v.muted ? 'Unmute' : 'Mute'}
-            </button>
+            {connected && !v.preview && (
+              <button
+                className="mic"
+                aria-pressed={v.muted}
+                aria-label={v.muted ? 'Unmute' : 'Mute'}
+                onClick={mute}
+              >
+                {v.muted ? <MicOff size={20} /> : <Mic size={20} />}
+              </button>
+            )}
           </div>
-          {!busy && (manager.dirty || manager.stale) && (
-            <a className="mb-3 block text-teal-800 underline" href="#manager">
-              Save or reload settings before starting
-            </a>
-          )}
-          <label className="flex items-center gap-3 text-stone-600">
-            Mic level
+          {connected && !v.preview ? (
             <meter
-              ref={meter}
-              className="min-w-0 flex-1"
+              aria-label="Mic level"
               min={0}
               max={60}
               high={56}
               optimum={40}
-              defaultValue={0}
+              ref={meter}
+              className="mt-4 w-36"
             />
-          </label>
-          <hr className="my-5 border-stone-200" />
-          <div className="flex items-center justify-between">
-            <h2 className="font-semibold">Voice controls</h2>
-            <a href="#manager" className="text-teal-800 underline">
-              All settings
+          ) : blocked ? (
+            <a className="mt-4 underline" href="/manager" onClick={openManager}>
+              Save or reload manager settings to start
             </a>
-          </div>
-          <p className="mt-1 text-xs text-stone-600">
-            {connected && !v.preview
-              ? 'Live · Speed now, tone requested for next reply'
-              : 'Save below to use on future calls'}
-          </p>
-          <fieldset
-            className="my-5"
-            disabled={
-              manager.loading ||
-              manager.stale ||
-              !manager.loaded ||
-              (busy && (!connected || v.preview))
-            }
-          >
-            <legend className="mb-2 font-semibold">Tone</legend>
-            <div className="flex rounded-lg border border-stone-300">
-              {toneSchema.options.map((t) => (
-                <label
-                  key={t}
-                  className="flex min-h-10 flex-1 cursor-pointer items-center justify-center rounded-lg text-xs has-checked:bg-teal-50 has-checked:font-semibold has-checked:text-teal-900 has-focus-visible:outline-2 sm:text-sm"
-                >
-                  <input
-                    className="sr-only"
-                    name="tone"
-                    type="radio"
-                    checked={settings.tone === t}
-                    onChange={() => change({ tone: t })}
-                  />
-                  {t}
-                </label>
-              ))}
-            </div>
-          </fieldset>
-          <label htmlFor="speed" className="flex justify-between font-semibold">
-            Speed <span>{settings.speed.toFixed(1)}×</span>
-          </label>
-          <input
-            className="mt-2 w-full accent-teal-800"
-            type="range"
-            id="speed"
-            disabled={
-              manager.loading ||
-              manager.stale ||
-              !manager.loaded ||
-              (busy && (!connected || v.preview))
-            }
-            min={0.7}
-            max={1.3}
-            step={0.1}
-            value={settings.speed}
-            onChange={(e) => change({ speed: e.target.valueAsNumber })}
-          />
+          ) : (
+            <p className="permission">
+              <Mic size={15} aria-hidden />
+              {v.preview && busy
+                ? 'Preview uses no microphone'
+                : busy
+                  ? 'Allow microphone access when prompted.'
+                  : 'Allow microphone access to speak with Aria.'}
+            </p>
+          )}
+          {v.error && (
+            <p role="alert" className="mt-3 max-w-sm text-red-800">
+              {v.error}
+            </p>
+          )}
+          {!busy && v.callId && (
+            <button className="mt-4 font-medium underline" onClick={() => openRecord(v.callId!)}>
+              View call record
+            </button>
+          )}
         </div>
-        <div className={card + ' flex min-w-0 flex-col'}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-lg font-semibold">Live transcript</h2>
-            <span className="text-stone-600">Last latency · {ms(v.metrics.total)}</span>
+        <div className="transcript">
+          <div className="transcript-title">
+            <h2>Live transcript</h2>
+            <span title="Speech end to playback">
+              <Timer size={16} aria-hidden />
+              Latency · {ms(v.metrics.total)}
+            </span>
           </div>
-          <div
-            ref={transcript}
-            role="log"
-            aria-label="Conversation"
-            className="mt-4 max-h-[440px] min-h-48 flex-1 space-y-4 overflow-auto break-words"
-          >
-            {!v.lines.length && (
-              <p className="mt-12 text-center text-stone-500">
-                {connected ? 'Waiting for speech…' : 'Transcripts appear here during a call.'}
-              </p>
-            )}
-            {v.lines.map(({ speaker, text }, i) => (
-              <div key={i} className="leading-relaxed">
-                <strong className={speaker === 'aria' ? 'text-teal-800' : 'text-stone-600'}>
-                  {speaker === 'aria' ? 'Aria' : 'You'}
-                </strong>
-                <p>{text}</p>
+          <div ref={transcript} role="log" aria-label="Conversation" className="conversation">
+            {!v.lines.length ? (
+              <div className="quiet">
+                <MessagesSquare size={32} strokeWidth={1.35} aria-hidden />
+                <p>{connected ? 'Waiting for speech…' : 'Your conversation will appear here.'}</p>
               </div>
-            ))}
+            ) : (
+              v.lines.map(({ speaker, text }, i) => (
+                <div key={i} className={'line ' + speaker}>
+                  <strong>{speaker === 'aria' ? 'Aria' : 'You'}</strong>
+                  <p>{text}</p>
+                </div>
+              ))
+            )}
           </div>
-          <p className="mt-4 border-t border-stone-200 pt-4 text-xs text-stone-600">
-            Calls send audio to Gemini. Use sample customer details only. Previews also use quota.
-          </p>
+          <label className="languages">
+            <Languages size={17} aria-hidden /> Call language
+            <select
+              className="rounded-lg border border-stone-300 bg-white px-2 py-2 text-stone-800 disabled:opacity-70"
+              value={manager.callLanguage ?? ''}
+              disabled={busy}
+              onChange={(e) =>
+                manager.setCallLanguage(
+                  e.target.value === ''
+                    ? undefined
+                    : voiceSettingsSchema.shape.language.parse(e.target.value),
+                )
+              }
+            >
+              <option value="">Use brand default</option>
+              <option value="auto">Auto-detect</option>
+              {languageSchema.options.map((language) => (
+                <option key={language}>{language}</option>
+              ))}
+            </select>
+          </label>
         </div>
       </div>
-      <ManagerPanel manager={manager} busy={busy} />
       {v.order && (
         <p
           role="status"
@@ -243,7 +211,38 @@ export function VoiceAgent({
           <p>No representative has been contacted.</p>
         </section>
       )}
-      <details className="mt-4 rounded-xl border border-stone-200 bg-white p-4">
+
+      <details className="samples">
+        <summary>
+          <PackageOpen size={21} aria-hidden />
+          <h2>Sample orders</h2>
+          <span>6 demo orders</span>
+          <ChevronDown size={17} aria-hidden />
+        </summary>
+        <p>Try “Track ORD-103. My phone digits are 1177.” Use only the sample details below.</p>
+        <table>
+          <thead>
+            <tr>
+              <th>Order ID</th>
+              <th>Last 4 digits</th>
+              <th>Product</th>
+            </tr>
+          </thead>
+          <tbody>
+            {examples.map(([id, digits, item]) => (
+              <tr key={id}>
+                <td>{id}</td>
+                <td>{digits}</td>
+                <td>{item}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </details>
+      <p className="privacy">
+        Calls send audio to Gemini. Use demo details only. Call history stores masked transcripts.
+      </p>
+      <details className="diagnostics">
         <summary className="cursor-pointer font-semibold">Technical diagnostics</summary>
         <dl className="mt-4 grid gap-3 sm:grid-cols-3">
           {Object.entries({

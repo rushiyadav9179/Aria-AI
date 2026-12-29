@@ -123,7 +123,7 @@ export function attachVoice(
         connection: 'connected',
         callId: journal?.id,
         call: preview ? 'thinking' : 'listening',
-        language: language === 'auto' ? undefined : language,
+        language,
       })
       if (preview) live.preview()
       else if (latest) apply(latest)
@@ -210,9 +210,9 @@ export function attachVoice(
             if (!saved) return finish('Voice settings unavailable.')
             if (!latest || BigInt(saved.revision) > BigInt(latest.revision)) latest = saved
             const { voice, tone, responseLength, customInstructions } = latest
-            language = latest.language
+            language = msg.language ?? latest.language
             currentTone = tone
-            journal = journals?.open(latest)
+            journal = journals?.open({ ...latest, language })
             live = await open(
               config,
               { ...msg, voice, tone },
@@ -227,7 +227,8 @@ export function attachVoice(
             )
           } else {
             currentTone = msg.tone
-            live = await open(config, msg, emit, fail)
+            if (!preview && msg.language) language = msg.language
+            live = await open(config, msg, emit, fail, preview ? undefined : { language })
           }
           if (closed) {
             live.close()

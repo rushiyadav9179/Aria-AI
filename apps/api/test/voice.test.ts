@@ -70,10 +70,10 @@ async function setup(
     cleanup.push(() => ws.terminate())
     return { ws, events, audio }
   }
-  async function connect(preview = false) {
+  async function connect(preview = false, language?: string) {
     const clientState = client()
     await once(clientState.ws, 'open')
-    clientState.ws.send(JSON.stringify({ ...start, preview }))
+    clientState.ws.send(JSON.stringify({ ...start, preview, language }))
     await vi.waitFor(() =>
       expect(clientState.events).toContainEqual(
         expect.objectContaining({ connection: 'connected' }),
@@ -300,3 +300,50 @@ it.each(['provider timeout', '429 quota exhausted', 'malformed structured output
     expect(db.process).toHaveBeenCalledOnce()
   },
 )
+
+it('uses one effective language for provider, silence controls and call snapshot without changing the brand', async () => {
+  const brand = { ...defaults, language: 'Hindi' as const, revision: '1' }
+  const settings = new Settings({ get: async () => brand, update: vi.fn() })
+  const db = {
+    create: vi.fn(async () => {}),
+    finish: vi.fn(async () => true),
+    process: vi.fn(),
+    recover: vi.fn(),
+    append: vi.fn(),
+    list: vi.fn(),
+    detail: vi.fn(),
+  }
+  const journals = new Journals(db)
+  const open = vi.fn<OpenSession>(async (_config, _start, emit) => {
+    emit({ type: 'ready' })
+    return sessions()
+  })
+  const { connect } = await setup({}, open, settings, journals)
+  for (const choice of ['auto', 'English', 'Hinglish', undefined]) {
+    const expected = choice ?? 'Hindi'
+    const { ws, events } = await connect(false, choice)
+    expect(open.mock.lastCall?.[4]?.language).toBe(expected)
+    expect(events).toContainEqual(
+      expect.objectContaining({ connection: 'connected', language: expected }),
+    )
+    expect(db.create).toHaveBeenLastCalledWith(
+      expect.any(String),
+      expect.any(String),
+      expect.any(Date),
+      expect.objectContaining({ language: expected }),
+    )
+    ws.close()
+    await once(ws, 'close')
+  }
+  await journals.drain()
+  expect(brand.language).toBe('Hindi')
+  expect(settings.store.update).not.toHaveBeenCalled()
+})
+it('rejects unsupported caller language before provider setup', async () => {
+  const { client, calls } = await setup()
+  const { ws } = client()
+  await once(ws, 'open')
+  ws.send(JSON.stringify({ ...start, language: 'invalid' }))
+  expect((await once(ws, 'close'))[0]).toBe(1008)
+  expect(calls).toHaveLength(0)
+})

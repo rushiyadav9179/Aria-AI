@@ -1,21 +1,23 @@
+import { ManagerPanel } from './voice/ManagerPanel'
+import { useVoice } from './voice/useVoice'
+import { ArrowUpRight, ArrowLeft, SlidersHorizontal, PhoneOff, MicOff, Mic } from 'lucide-react'
+import type { MouseEvent } from 'react'
 import { Analytics } from './Analytics'
 import { CallHistory } from './CallHistory'
 import { VoiceAgent } from './voice/VoiceAgent'
 import { useEffect, useState } from 'react'
-import { AudioLines, ChartNoAxesCombined, History, Mic, RefreshCw } from 'lucide-react'
+import { ChartNoAxesCombined, History, RefreshCw } from 'lucide-react'
 import { healthSchema } from '@aria/shared'
 
 const pages = [
-  {
-    title: 'Voice Agent',
-    icon: Mic,
-  },
-  { title: 'Call History', icon: History },
-  {
-    title: 'Analytics',
-    icon: ChartNoAxesCombined,
-  },
-]
+  { path: '/manager', title: 'Voice settings', icon: SlidersHorizontal },
+  { path: '/manager/history', title: 'Call History', icon: History },
+  { path: '/manager/analytics', title: 'Analytics', icon: ChartNoAxesCombined },
+] as const
+function locationState() {
+  const page = pages.find((p) => p.path === window.location.pathname.replace(/\/$/, ''))
+  return { page, record: window.history.state?.record as string | undefined }
+}
 const api = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:4000').replace(/\/$/, '')
 const labels = { loading: 'Checking API…', connected: 'API connected', error: 'API unavailable' }
 function Connection() {
@@ -74,57 +76,149 @@ function Connection() {
     </div>
   )
 }
+
 export function App() {
-  const [record, select] = useState<string>()
-  const [page, setPage] = useState(pages[0]!)
+  const [{ page, record }, setLocation] = useState(locationState)
+  const manager = useVoice(api)
+  const v = manager.view
+  const busy = v.connection === 'connecting' || v.connection === 'connected'
+  useEffect(() => {
+    const pop = () => setLocation(locationState())
+    window.addEventListener('popstate', pop)
+    return () => window.removeEventListener('popstate', pop)
+  }, [])
+  useEffect(() => {
+    document.title = (page?.title ?? 'Talk to Aria') + ' · Aura Skincare'
+    document.getElementById('content')?.focus({ preventScroll: true })
+    document.documentElement.scrollTop = 0
+  }, [page, record])
+  function navigate(path: string, id?: string) {
+    window.history.pushState({ record: id }, '', path)
+    setLocation(locationState())
+  }
+  function follow(e: MouseEvent<HTMLAnchorElement>) {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.button !== 0) return
+    e.preventDefault()
+    navigate(e.currentTarget.pathname)
+  }
   return (
     <>
-      <header className="border-b border-stone-200 bg-white">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-5 py-5">
-          <div className="flex items-center gap-3">
-            <span className="rounded-xl bg-teal-800 p-2 text-white">
-              <AudioLines aria-hidden size={25} />
+      <header className="mast">
+        <div className="wrap">
+          <a href="/" onClick={follow} className="wordmark" aria-label="Aura Skincare home">
+            <svg
+              width="39"
+              height="42"
+              viewBox="0 0 40 44"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.35"
+              aria-hidden="true"
+            >
+              <path d="M20 40C5 27 14 12 20 4c7 10 14 24 0 36Zm0 0C8 38 3 29 2 16c12 4 18 12 18 24Zm0 0c12-2 17-11 18-24-12 4-18 12-18 24Zm0-22v22" />
+            </svg>
+            <span>
+              Aura<small>Skincare</small>
             </span>
-            <span className="text-2xl font-semibold tracking-tight">Aria</span>
-            <span className="hidden border-l border-stone-300 pl-3 text-sm text-stone-600 sm:inline">
-              Aura Skincare
-            </span>
+          </a>
+          <div className="flex items-center gap-5">
+            <div className="health">
+              <Connection />
+            </div>
+            <a className="switch" href={page ? '/' : '/manager'} onClick={follow}>
+              {page ? (
+                <>
+                  <ArrowLeft size={16} />
+                  Customer portal
+                </>
+              ) : (
+                <>
+                  Manager portal
+                  <ArrowUpRight size={16} />
+                </>
+              )}
+            </a>
           </div>
-          <Connection />
         </div>
       </header>
-      <main className="mx-auto max-w-5xl px-5 py-5 sm:py-7">
-        <nav
-          aria-label="Workspace"
-          className="flex flex-wrap gap-1 border-b border-stone-300 sm:gap-5"
-        >
-          {pages.map((item) => (
-            <button
-              key={item.title}
-              aria-current={page === item ? 'page' : undefined}
-              onClick={() => {
-                select(undefined)
-                setPage(item)
-              }}
-              className="flex items-center gap-2 border-b-2 border-transparent px-1 py-3 text-sm font-medium text-stone-600 hover:text-teal-800 aria-[current=page]:border-teal-700 aria-[current=page]:text-teal-800 sm:px-3"
-            >
-              <item.icon size={17} className="hidden sm:block" aria-hidden />
-              {item.title}
-            </button>
-          ))}
-        </nav>
-        {page === pages[0] ? (
+      <main className={'wrap ' + (page ? 'management' : 'customer')} id="content" tabIndex={-1}>
+        {!page ? (
           <VoiceAgent
-            api={api}
-            openRecord={(id) => {
-              select(id)
-              setPage(pages[1]!)
-            }}
+            manager={manager}
+            busy={busy}
+            openManager={follow}
+            openRecord={(id) => navigate('/manager/history', id)}
           />
-        ) : page === pages[1] ? (
-          <CallHistory api={api} initial={record} />
         ) : (
-          <Analytics api={api} />
+          <>
+            <aside>
+              <h2>Manager portal</h2>
+              <nav aria-label="Manager navigation">
+                {pages.map(({ path, title, icon: Icon }) => (
+                  <a
+                    key={path}
+                    href={path}
+                    onClick={follow}
+                    aria-current={page.path === path ? 'page' : undefined}
+                  >
+                    <Icon size={18} aria-hidden />
+                    {title}
+                  </a>
+                ))}
+              </nav>
+              <p className="mt-6 hidden text-xs leading-5 text-stone-600 lg:block">
+                Local demo · Settings and records are shared.
+              </p>
+            </aside>
+            <div className="min-w-0">
+              {busy && (
+                <div className="ongoing">
+                  <span className="mr-auto flex items-center gap-2 capitalize" aria-live="polite">
+                    <i />
+                    {v.preview
+                      ? 'Voice preview'
+                      : v.connection === 'connecting'
+                        ? 'Connecting'
+                        : v.call}
+                  </span>
+                  {!v.preview && (
+                    <button
+                      aria-label={v.muted ? 'Unmute' : 'Mute'}
+                      disabled={v.connection !== 'connected'}
+                      onClick={manager.mute}
+                    >
+                      {v.muted ? <MicOff size={17} /> : <Mic size={17} />}
+                    </button>
+                  )}
+                  <button className="text-red-800" onClick={manager.end}>
+                    <PhoneOff size={16} />
+                    {v.preview ? 'Stop preview' : 'End Call'}
+                  </button>
+                </div>
+              )}
+              {v.error && (
+                <p role="alert" className="mt-4 text-sm text-red-800">
+                  {v.error}
+                </p>
+              )}
+              {page === pages[0] ? (
+                <>
+                  <ManagerPanel manager={manager} busy={busy} />
+                  <section className="demo-reset">
+                    <div>
+                      <h2 className="font-semibold">Demo orders</h2>
+                      <p>Order reset is unavailable until Phase 10.</p>
+                    </div>
+                    <button disabled>Reset demo data</button>
+                  </section>
+                </>
+              ) : page === pages[1] ? (
+                <CallHistory key={record} api={api} initial={record} />
+              ) : (
+                <Analytics api={api} />
+              )}
+            </div>
+          </>
         )}
       </main>
     </>

@@ -77,7 +77,7 @@ See [architecture](docs/ARCHITECTURE.md#phase-5-live-tools), [physical tests](do
 
 ## Manager settings
 
-Open Voice Agent and select All settings. The demo uses a single shared PostgreSQL row. Use the exact local origin above. There is no manager authentication. Do not publish or reverse proxy this API. On a fresh empty database run npm.cmd run db:migrate and npm.cmd run db:seed once before calling.
+Open `/` to talk to Aria. Choose Manager portal (`/manager`) for voice settings, `/manager/history` for call records or `/manager/analytics` for statistics. Vite supports direct links and refresh. Other static hosts must serve `index.html` for these routes. The demo uses a single shared PostgreSQL row. Use the exact local origin above. There is no manager authentication. Do not publish or reverse proxy this API. On a fresh empty database run npm.cmd run db:migrate and npm.cmd run db:seed once before calling.
 
 | Control             | Default     | Options and timing                                                     |
 | ------------------- | ----------- | ---------------------------------------------------------------------- |
@@ -88,7 +88,9 @@ Open Voice Agent and select All settings. The demo uses a single shared PostgreS
 | Reply length        | Short       | Short or Detailed, next call                                           |
 | Custom instructions | Empty       | Up to 2,000 characters, next call                                      |
 
-Try speed or tone during a call. Save settings commits the changes and shares the live pair with active calls on this API. Save or reload edits before starting another call. If another tab saved first, reload the saved version before editing. Reset to defaults immediately saves just the voice controls. Reloading discards local edits. Check for Saved before leaving Voice Agent. Navigating to another workspace page still ends the call.
+Call language on the customer page applies to one call and then resets. Use brand default reads the saved manager preference at connection time. Auto-detect explicitly enables language matching. Call history shows the effective setting under At start and reports transcript language separately.
+
+Try speed or tone during a call. Save settings commits the changes and shares the live pair with active calls on this API. Save or reload edits before starting another call. If another tab saved first, reload the saved version before editing. Reset to defaults immediately saves just the voice controls. Reloading discards local edits. Use the same tab and portal links to keep a call running while adjusting speed and tone. Back and Forward also preserve the session. A full reload disconnects it. The separate demo order reset is disabled pending Phase 10. Routes provide no access control.
 
 Use one supported directive per line. Try “Keep responses polite and avoid technical terminology”, “Avoid jargon”, “Use simple words” or one explicit manager offer such as “Offer: 10% off orders above ₹999”. This is an example, not an active promotion. Arbitrary instructions are rejected, including policy changes. Never enter personal data or credentials.
 

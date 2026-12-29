@@ -92,6 +92,7 @@ export const controlSchema = z.discriminatedUnion('type', [
     voice: voiceSettingsSchema.shape.voice,
     tone: toneSchema,
     preview: z.boolean(),
+    language: voiceSettingsSchema.shape.language.optional(),
   }),
   z.strictObject({ type: z.literal('tone'), tone: toneSchema }),
   z.strictObject({ type: z.literal('endpoint'), frame: z.number().int().positive() }),
@@ -150,7 +151,7 @@ export const eventSchema = z.discriminatedUnion('type', [
     connection: connectionSchema,
     callId: z.uuid().optional(),
     call: callSchema,
-    language: languageSchema.optional(),
+    language: voiceSettingsSchema.shape.language.optional(),
   }),
   z.object({
     type: z.literal('transcript'),

@@ -6,7 +6,7 @@ Checkpoint 1504414 contains the reference prototype. It captures 16 kHz mono PCM
 
 ## Proposed internal roadmap, Phases 0–14
 
-This is the team’s proposed sequence. Datastraw has not supplied an official roadmap. Phase 8 is the current stopping point. Phases 9–14 require approval.
+This is the team’s proposed sequence. Datastraw has not supplied an official roadmap. Phase 9.1 is the current stopping point. Phases 10–14 require approval.
 
 | Phase | Scope                                                                        | Status                               |
 | ----- | ---------------------------------------------------------------------------- | ------------------------------------ |
@@ -19,8 +19,8 @@ This is the team’s proposed sequence. Datastraw has not supplied an official r
 | 6     | Manager settings UI and persistence                                          | Implemented, user reports 14/14      |
 | 7     | Persistent call records, conversation analysis and history                   | Implemented, physical retest pending |
 | 8     | Manager analytics dashboard                                                  | Implemented                          |
-| 9     | Comprehensive interface and experience review                                | Proposed                             |
-| 10    | Define and implement approved analytics                                      | Proposed                             |
+| 9     | Separate customer and manager portals                                        | Implemented                          |
+| 10    | Manager access security and secure demo reset                                | Proposed                             |
 | 11    | Refine accessibility and responsive interaction                              | Proposed                             |
 | 12    | Review privacy, misuse prevention and permission boundaries                  | Proposed                             |
 | 13    | Benchmark sustained latency, reliability and free-tier capacity              | Proposed                             |
@@ -182,3 +182,17 @@ Started from da64a52. The Analytics tab reads one PostgreSQL aggregate response 
 The suite increased from 335 to 346 passing tests (14 shared, 290 API, 29 web and 13 prototype). The isolated PostgreSQL suite passed empty datasets, zero denominators, linked action counts, missing days, UTC boundaries, unknown outcomes and pagination regressions. No test fixtures were written to the demonstration database. TypeScript and the production build passed with the existing Zod annotation warnings. Physical voice tests remain outside this phase.
 
 Lint passed. Chrome loaded the real read-only analytics endpoint. Playwright used controlled responses for range switching and chart screenshots. An initial 14-pixel overflow at 320 pixels was corrected. The rebuilt app passed checks at 320, 375, 768 and 1280 pixels with no console errors.
+
+## Phase 9 validation
+
+Started from 6c6d8c4. The existing voice session now stays mounted across customer and manager navigation. Direct URLs and refresh load each of the four views. A full page reload ends the session. The routes do not authenticate managers and the demo order reset is disabled.
+
+Chrome used the production bundle, simulated microphone, isolated settings and mock provider. Checked direct links, reload, Back and Forward, transcript continuity, mute, speed reaching the audio worklet, tone reaching the provider and a single session closing once. No horizontal overflow at 320, 390, 768 or 1366 pixels. No Gemini request, physical microphone test or audible validation.
+
+All 351 tests passed (14 shared, 290 API, 34 web and 13 prototype). Typecheck, lint and production build passed. The two existing Zod annotation warnings remain. Desktop and mobile simulations both preserved the active call.
+
+## Phase 9.1 validation
+
+Customer language overrides apply at call start and reset on disconnect. The existing voice snapshot records the effective preference, including auto. Transcript language remains independent. The manager default and policies are unchanged.
+
+All 354 tests passed (14 shared, 292 API, 35 web and 13 prototype). Typecheck, lint and production build passed with the existing Zod build warnings. Chrome with a simulated microphone and mock provider verified all five choices, including reverting to the saved English default after Hindi, and live speed and tone across portal navigation. No Gemini calls or database changes. Actual spoken language matching still requires physical testing.

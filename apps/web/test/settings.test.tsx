@@ -1,12 +1,18 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { it, vi, expect, afterEach } from 'vitest'
 import { defaults } from '@aria/shared'
-import { VoiceAgent } from '../src/voice/VoiceAgent'
+import { ManagerPanel } from '../src/voice/ManagerPanel'
+import { useVoice } from '../src/voice/useVoice'
+function Controls() {
+  const manager = useVoice('http://localhost:4000')
+  return <ManagerPanel busy={false} manager={manager} />
+}
+
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
 })
-const show = () => render(<VoiceAgent api="http://localhost:4000" />)
+const show = () => render(<Controls />)
 const saved = (overrides: object = {}) =>
   Response.json({ ok: true, data: { ...defaults, revision: '1', ...overrides } })
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
@@ -68,6 +74,6 @@ it('recovers from load failure and preserves edits after a conflict or failed re
   await screen.findByText('Reload to edit')
   click('Reset to defaults')
   await screen.findByText(/Save unconfirmed/)
-  expect(screen.getByText('0.7×')).toBeTruthy()
+  expect((screen.getByLabelText(/Speed/) as HTMLInputElement).value).toBe('0.7')
   expect(screen.queryByText(/secret|private/)).toBeNull()
 })

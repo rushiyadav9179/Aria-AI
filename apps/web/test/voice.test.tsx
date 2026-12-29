@@ -9,7 +9,14 @@ beforeEach(() =>
 import { StrictMode } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, it, expect, vi } from 'vitest'
-import { VoiceAgent } from '../src/voice/VoiceAgent'
+import { App } from '../src/App'
+const link = (name: string) => fireEvent.click(screen.getByRole('link', { name }))
+const ready = () =>
+  waitFor(() =>
+    expect((screen.getByRole('button', { name: 'Start Call' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    ),
+  )
 import { VoiceSession, initial } from '../src/voice/session'
 import { Detector } from '../src/voice/detection'
 import type { Frame } from '../src/voice/audio'
@@ -49,6 +56,7 @@ class Socket {
 }
 afterEach(() => {
   cleanup()
+  history.replaceState(null, '', '/')
   vi.clearAllMocks()
   vi.unstubAllGlobals()
 })
@@ -57,10 +65,10 @@ it('opens once under StrictMode, mutes, changes settings, interrupts, ends and r
   vi.stubGlobal('WebSocket', Socket)
   const { unmount } = render(
     <StrictMode>
-      <VoiceAgent api="http://127.0.0.1:4000" />
+      <App />
     </StrictMode>,
   )
-  await screen.findByText('Saved')
+  await ready()
   click('Start Call')
   await waitFor(() => expect(Socket.current).toBeDefined())
   const ws = Socket.current
@@ -72,6 +80,7 @@ it('opens once under StrictMode, mutes, changes settings, interrupts, ends and r
   click('Mute')
   expect(audio.mute).toHaveBeenCalledWith(true)
   click('Unmute')
+  link('Manager portal')
   fireEvent.click(screen.getByLabelText('Formal'))
   expect(ws.send).toHaveBeenCalledWith(JSON.stringify({ type: 'tone', tone: 'Formal' }))
   fireEvent.change(screen.getByLabelText(/Speed/), { target: { value: '1.3' } })
@@ -82,6 +91,10 @@ it('opens once under StrictMode, mutes, changes settings, interrupts, ends and r
     ws.event({ type: 'interrupt' })
     ws.event({ type: 'interrupt' })
   })
+  link('Customer portal')
+  expect(Socket.current).toBe(ws)
+  expect(ws.close).not.toHaveBeenCalled()
+  expect(audio.start).toHaveBeenCalledOnce()
   expect(screen.getByText('Namaste')).toBeTruthy()
   expect(audio.push).toHaveBeenCalledOnce()
   expect(audio.clear).toHaveBeenCalledOnce()
@@ -93,6 +106,7 @@ it('opens once under StrictMode, mutes, changes settings, interrupts, ends and r
   click('End Call')
   expect(ws.close).toHaveBeenCalledOnce()
   expect(audio.close).toHaveBeenCalledOnce()
+  link('Manager portal')
   click('Preview Kore')
   await waitFor(() => expect(Socket.current).not.toBe(ws))
   expect(audio.start).toHaveBeenLastCalledWith(true)
@@ -102,8 +116,8 @@ it('opens once under StrictMode, mutes, changes settings, interrupts, ends and r
 })
 it('handles denied access without leaving the call active', async () => {
   audio.start.mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError'))
-  render(<VoiceAgent api="http://127.0.0.1:4000" />)
-  await screen.findByText('Saved')
+  render(<App />)
+  await ready()
   click('Start Call')
   expect((await screen.findByRole('alert')).textContent).toContain('permission denied')
   expect(screen.getByRole('button', { name: 'Start Call' })).toBeTruthy()
@@ -262,8 +276,8 @@ it('never checks in during preview or after manual close', async () => {
 it('renders actual cancellation status, clears failed verification and labels simulated transfers', async () => {
   vi.stubGlobal('WebSocket', Socket)
   const previous = Socket.current
-  render(<VoiceAgent api="http://127.0.0.1:4000" />)
-  await screen.findByText('Saved')
+  render(<App />)
+  await ready()
   click('Start Call')
   await waitFor(() => expect(Socket.current).not.toBe(previous))
   const ws = Socket.current
@@ -307,7 +321,8 @@ it('renders actual cancellation status, clears failed verification and labels si
 
 it('previews the chosen provider voice without overlap, then reuses completed PCM and stops', async () => {
   vi.stubGlobal('WebSocket', Socket)
-  render(<VoiceAgent api="http://127.0.0.1:4000" />)
+  render(<App />)
+  link('Manager portal')
   await screen.findByText('Saved')
   const old = Socket.current
   click('Preview Aoede')
@@ -349,9 +364,44 @@ it('applies only newer speed broadcasts without echoing tone or clearing the que
 })
 it('shows a preview playback failure and releases audio', async () => {
   audio.start.mockRejectedValueOnce(Error('Playback failed'))
-  render(<VoiceAgent api="http://localhost:4000" />)
+  render(<App />)
+  link('Manager portal')
   await screen.findByText('Saved')
   click('Preview Kore')
   expect((await screen.findByRole('alert')).textContent).toContain('Playback failed')
   expect(audio.close).toHaveBeenCalledOnce()
+})
+
+it('locks the customer language during the call and restores the brand default on reconnect', async () => {
+  vi.stubGlobal('WebSocket', Socket)
+  render(<App />)
+  await ready()
+  const language = () => screen.getByLabelText('Call language') as HTMLSelectElement
+  expect(Array.from(language().options, (o) => o.text)).toEqual([
+    'Use brand default',
+    'Auto-detect',
+    'English',
+    'Hindi',
+    'Hinglish',
+  ])
+  fireEvent.change(language(), { target: { value: 'Hindi' } })
+  for (const expected of ['Hindi', undefined]) {
+    const previous = Socket.current
+    click('Start Call')
+    await waitFor(() => expect(Socket.current).not.toBe(previous))
+    const ws = Socket.current
+    act(() => {
+      ws.onopen?.()
+      ws.event({
+        type: 'status',
+        connection: 'connected',
+        call: 'listening',
+        language: expected ?? 'auto',
+      })
+    })
+    expect(JSON.parse(ws.send.mock.calls[0]![0]).language).toBe(expected)
+    expect(language().disabled).toBe(true)
+    click('End Call')
+    expect(language().value).toBe('')
+  }
 })

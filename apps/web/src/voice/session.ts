@@ -108,7 +108,7 @@ export class VoiceSession {
   private log(message: string) {
     this.view.events = [...this.view.events.slice(-49), message]
   }
-  async start(preview: boolean) {
+  async start(preview: boolean, language?: VoiceSettings['language']) {
     this.startedAt = performance.now()
     this.view.preview = preview
     this.view.connection = 'connecting'
@@ -137,7 +137,13 @@ export class VoiceSession {
         21000,
       )
       ws.onopen = () =>
-        this.send({ type: 'start', voice: this.settings.voice, tone: this.settings.tone, preview })
+        this.send({
+          type: 'start',
+          voice: this.settings.voice,
+          tone: this.settings.tone,
+          preview,
+          language,
+        })
       ws.onmessage = ({ data }) => this.receive(data)
       ws.onerror = () =>
         this.close('Could not reach the voice server. Check the API, origin and session limit.')

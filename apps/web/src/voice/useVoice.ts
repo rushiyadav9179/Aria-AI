@@ -11,6 +11,7 @@ import { initial, VoiceSession } from './session'
 
 export function useVoice(api: string) {
   const [settings, set] = useState<VoiceSettings>(defaults)
+  const [callLanguage, setCallLanguage] = useState<VoiceSettings['language']>()
   const [saved, remember] = useState<SavedVoice>()
   const [phase, status] = useState<'loading' | 'saving' | 'resetting' | 'idle'>('loading')
   const [problem, warn] = useState('')
@@ -112,8 +113,10 @@ export function useVoice(api: string) {
       { ...settings, voice },
       (next) => {
         if (client !== session.current) return
-        if (next.connection === 'disconnected' || next.connection === 'error')
+        if (next.connection === 'disconnected' || next.connection === 'error') {
           session.current = null
+          if (!preview) setCallLanguage(undefined)
+        }
         update(next)
       },
       (db) => {
@@ -127,7 +130,7 @@ export function useVoice(api: string) {
       },
     )
     session.current = client
-    void client.start(preview)
+    void client.start(preview, preview ? undefined : callLanguage)
   }
   function change(patch: Partial<VoiceSettings>) {
     const next = { ...settings, ...patch }
@@ -141,6 +144,8 @@ export function useVoice(api: string) {
   }
   return {
     view,
+    callLanguage,
+    setCallLanguage,
     settings,
     start,
     change,
