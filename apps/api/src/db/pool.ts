@@ -80,6 +80,11 @@ export async function transaction<T>(
   const start = performance.now()
   const client = await acquire(pool)
   let discard = false
+  // pg removes the pool's idle error listener while a client is checked out.
+  const disconnected = () => {
+    discard = true
+  }
+  client.on('error', disconnected)
   try {
     onAcquired?.(performance.now() - start)
     // Keep setup to one round trip. Only a validated internal schema identifier is interpolated.
@@ -87,6 +92,7 @@ export async function transaction<T>(
       `BEGIN; SET LOCAL lock_timeout = '8s'; SET LOCAL statement_timeout = '20s'; SET LOCAL search_path TO "${schema}", pg_catalog, pg_temp`,
     )
     const result = await work(client)
+    if (discard) throw Error('Database connection lost during transaction.')
     await client.query(rollbackOnly ? 'ROLLBACK' : 'COMMIT')
     return result
   } catch (error) {
@@ -97,6 +103,7 @@ export async function transaction<T>(
     }
     throw error
   } finally {
+    client.off('error', disconnected)
     client.release(discard)
   }
 }

@@ -6,7 +6,7 @@ export function redact(text: string) {
     .normalize('NFKC')
     .replace(/[\u200b-\u200f\ufeff]/gu, '')
     .replace(
-      /(?:password|passcode|api[\s_-]*key|secret|bearer|token|credentials?|address|my name is|मेरा नाम|पासवर्ड|पता|cvv|otp|\bpin\b)[\s\S]*/iu,
+      /(?:password|passcode|access code|manager code|api[\s_-]*key|secret|bearer|token|credentials?|address|my name is|मेरा नाम|पासवर्ड|पता|cvv|otp|\bpin\b)[\s\S]*/iu,
       '[private]',
     )
     .replace(
@@ -14,7 +14,7 @@ export function redact(text: string) {
       '[private]',
     )
     .replace(
-      /(?<![\p{L}\p{M}])(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|double|triple|ek|do|teen|chaar|char|paanch|panch|chhe|saat|aath|nau|शून्य|ज़?ीरो|एक|दो|तीन|चार|पांच|पाँच|छह|छः|सात|आठ|नौ|सौ)(?![\p{L}\p{M}])/giu,
+      /(?<![\p{L}\p{M}])(?:zero|oh|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|double|triple|डबल|ट्रिपल|शून्य|shunya|छे|che|chhah|ek|do|teen|chaar|char|paanch|panch|chhe|saat|aath|nau|शून्य|ज़?[ीि]रो|सिफर|छ|एक|दो|तीन|चार|पांच|पाँच|छह|छः|सात|आठ|नौ|सौ)(?![\p{L}\p{M}])/giu,
       '[number]',
     )
     .replace(/\p{Nd}+/gu, '[number]')

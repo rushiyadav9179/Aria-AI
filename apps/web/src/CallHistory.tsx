@@ -1,3 +1,4 @@
+import { managerFetch } from './access'
 import { useState, useEffect, useRef } from 'react'
 import {
   RefreshCw,
@@ -62,7 +63,7 @@ export function CallHistory({ api, initial }: { api: string; initial?: string })
     const timer = setTimeout(() => controller.abort(), 12000)
     async function load() {
       try {
-        const res = await fetch(url, { cache: 'no-store', signal: controller.signal })
+        const res = await managerFetch(url, { cache: 'no-store', signal: controller.signal })
         if (res.status === 404) {
           if (!disposed) set('missing')
           return

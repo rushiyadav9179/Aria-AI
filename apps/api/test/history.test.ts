@@ -159,11 +159,14 @@ it('drains after analysis failure without replay', async () => {
   expect(db.finish).toHaveBeenCalledOnce()
   expect(db.process).toHaveBeenCalledOnce()
 })
-const config = parseEnv({})
+const config = parseEnv({ MANAGER_ACCESS_CODE: 'test-only-access' })
 function routes(db: Partial<HistoryStore> = {}) {
   const api = request(createApp(config, () => {}, undefined, db as HistoryStore))
   return (path: string, origin = config.WEB_ORIGIN) =>
-    api.get('/api/calls' + path).set('Origin', origin)
+    api
+      .get('/api/calls' + path)
+      .set('Authorization', 'Bearer test-only-access')
+      .set('Origin', origin)
 }
 it.each([
   '?page=-1',

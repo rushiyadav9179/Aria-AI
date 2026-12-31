@@ -1,4 +1,4 @@
-import { classifyIntent, parseEvidence, normalizeArguments } from './evidence.js'
+import { classifyIntent, parseEvidence, normalizeArguments, normalizeId } from './evidence.js'
 import { z } from 'zod'
 import { cancellableStatus } from './policies.js'
 
@@ -39,7 +39,14 @@ export type VerificationState =
   | 'verified'
   | 'verification_failed'
 
-type Context = { tracking: boolean; order?: string; digits?: string; ambiguous?: boolean }
+type Context = {
+  tracking: boolean
+  order?: string
+  digits?: string
+  ambiguous?: boolean
+  candidate?: string
+  asked?: boolean
+}
 type Reason =
   | 'intent'
   | 'identifier'
@@ -51,7 +58,39 @@ type Reason =
   | 'mismatch'
   | 'limit'
   | 'unsupported'
-const lifetime = 30000
+// Short-lived evidence and one-turn consent are distinct from a verified session.
+export const confirmationMs = 30000
+export const idleMs = 120_000
+export function asksForItems(text: string) {
+  return /^(?:(?:please |can you (?:tell me |show me )?)?(?:what (?:did i (?:order|buy)|(?:products?|items?) (?:did i order|are (?:in|on) (?:it|my order|the order))|(?:is|was|s) in (?:it|my order|the order))|which (?:products?|items?) (?:did i order|are in (?:it|my order))|(?:show me |list )(?:my |the )?(?:order )?(?:products|items)|my order items)|(?:मेरे )?ऑर्डर में क्या (?:है|था)|मैंने क्या (?:ऑर्डर किया|मंगाया) (?:है|था)|(?:mere )?order (?:mein|me) kya hai|maine kya order kiya (?:hai|tha))[.!?।]*$/iu.test(
+    text.trim().replace(/['’]s /gi, ' is '),
+  )
+}
+export function policyQuestion(text: string) {
+  return (
+    /\b(?:deliver(?:y|ies)|shipping|return[s]?|cod|cash on delivery|discounts?|offers?|cancellation policy)\b|डिलीवरी|शिपिंग|रिटर्न|कैश ऑन डिलीवरी|ऑफर/iu.test(
+      text,
+    ) &&
+    !/\b(?:track|status|phone|digits?|ord|ort|rd|oid|human|agent|damaged|broken)\b|\p{N}{4}|फोन|अंक|एजेंट|ट्रैक/iu.test(
+      text,
+    )
+  )
+}
+export function foreignFragment(text: string) {
+  return (
+    /^(?:obrigado|gracias|merci|[^\p{Script=Latin}\p{Script=Devanagari}\p{N}]+)[.!?।]*$/iu.test(
+      text.trim(),
+    ) && /\p{L}/u.test(text)
+  )
+}
+export function requestFields(text: string) {
+  if (asksForItems(text)) return parseEvidence('track')
+  return parseEvidence(
+    classifyIntent(text) === 'cancellation'
+      ? text.replace(/\b(?:cancel|cancellation)\b|रद्द|कैंसल|कैंसिल/giu, 'track')
+      : text,
+  )
+}
 
 export class Verification {
   private turn = ''
@@ -61,6 +100,13 @@ export class Verification {
   }
   get transcript() {
     return this.hasText ? this.turn.trim() : ''
+  }
+  get unfinished() {
+    return !!this.turn && this.incomplete
+  }
+  // A completed Live turn can close unflagged captions, never an explicitly unfinished fragment.
+  seal() {
+    if (this.hasText) this.finished = true
   }
   get isFinal() {
     return this.finished && this.hasText
@@ -108,11 +154,15 @@ export class Verification {
       this.afterLookup = false
       this.rejection = undefined
       this.receivedAt = performance.now()
-      if (!this.expires) this.expires = this.receivedAt + lifetime
+      if (!this.expires)
+        this.expires = this.receivedAt + (this.allowCancellation ? idleMs : confirmationMs)
       if (this.phase === 'verified' || this.phase === 'verification_failed')
         this.transition('intent_unknown')
     }
-    const boundary = this.finished
+    const boundary =
+      this.finished ||
+      (/\p{Nd}$/u.test(this.turn) &&
+        /^(?:my |and |phone |mobile |मेरे |और |mera |aur )/iu.test(delta))
     this.finished = finished === true
     if (finished !== undefined) this.incomplete = !finished
     // Preserve repeated short digits, including when the transcript is delivered in pieces.
@@ -136,19 +186,123 @@ export class Verification {
     this.rejection = undefined
     this.transition('intent_unknown')
   }
+  get suggestionExpiry() {
+    return this.suggestion ? this.expires : Infinity
+  }
+  get suggestion() {
+    const pending = this.context
+    if (
+      pending?.tracking &&
+      pending.ambiguous &&
+      performance.now() < this.expires &&
+      this.attempts < 3
+    )
+      return pending.candidate
+  }
+  private get acceptedIdentifier() {
+    const candidate = this.suggestion
+    if (
+      candidate &&
+      this.context?.asked &&
+      this.isFinal &&
+      /^(?:yes|yes,? please|yes,? that(?:'s| is) (?:right|correct)|correct|हाँ|हां|जी हाँ|जी हां|haan|haan ji)[.!।]*$/iu.test(
+        this.transcript,
+      )
+    )
+      return candidate
+  }
+  get confirmedPair() {
+    const order = this.acceptedIdentifier
+    if (order && this.context?.digits) return { order_id: order, phone_digits: this.context.digits }
+  }
+  confirmOnScreen() {
+    if (!this.suggestion || this.turn || !this.context) return
+    this.context.asked = true
+    this.input('yes', true)
+    return this.confirmedPair
+  }
+  // A changed credential can retain intent, never prior authorization.
+  retryOrder(order: string, cancel: boolean) {
+    this.context = { tracking: true, order }
+    this.cancel = cancel
+  }
+  get proposal() {
+    const part = this.evaluate()
+    return part?.tracking ? part : undefined
+  }
+  get pair() {
+    const part = this.proposal
+    if (part?.order && part.digits) return { order_id: part.order, phone_digits: part.digits }
+  }
   private evaluate(): Context | undefined {
     if (!this.hasText || performance.now() >= this.expires) return
-    const cancel = this.allowCancellation && classifyIntent(this.turn) === 'cancellation'
-    const part = parseEvidence(
-      cancel ? this.turn.replace(/\bcancel\b|रद्द|कैंसल/giu, 'track') : this.turn,
-    )
-    if (!part) return
     const prior = this.context
+    if (
+      this.allowCancellation &&
+      prior?.candidate &&
+      /^(?:no|nahi|nahin|नहीं|नही)[.!।]*$/iu.test(this.transcript)
+    )
+      return { tracking: prior.tracking }
+    const accepted = this.acceptedIdentifier
+    if (accepted) return { tracking: true, order: accepted, digits: prior?.digits }
+    const part = this.allowCancellation ? requestFields(this.turn) : parseEvidence(this.turn)
+    if (!part) {
+      if (this.allowCancellation && prior?.tracking && foreignFragment(this.turn))
+        return { ...prior, asked: false }
+      return
+    }
     const tracking = part.tracking || !!prior?.tracking
-    if (part.ambiguous) return { tracking, ambiguous: true }
-    // A correction must contain an explicit canonical identifier. Never authorize a bare yes.
-    if (prior?.ambiguous && !part.order) return { tracking, ambiguous: true }
-    if (part.tracking) return part
+    if (part.ambiguous) {
+      const compatible =
+        prior?.tracking && !prior.order && (!prior.ambiguous || prior.candidate === part.candidate)
+      return {
+        tracking,
+        ambiguous: true,
+        candidate: part.candidate,
+        digits: part.candidate
+          ? (part.digits ?? (compatible ? prior?.digits : undefined))
+          : undefined,
+      }
+    }
+    if (prior?.candidate && !prior.tracking && part.tracking && !part.order && !part.digits)
+      return { ...prior, tracking: true, asked: false }
+    if (prior?.ambiguous && !part.tracking) {
+      if (!part.order)
+        return part.digits && prior.candidate
+          ? { ...prior, digits: part.digits, asked: false }
+          : undefined
+      return {
+        tracking,
+        order: part.order,
+        digits: part.digits ?? (part.order === prior.candidate ? prior.digits : undefined),
+      }
+    }
+    if (
+      this.allowCancellation &&
+      prior?.tracking &&
+      !part.order &&
+      !part.digits &&
+      !prior.ambiguous
+    )
+      return prior
+    if (part.tracking) {
+      if (
+        this.allowCancellation &&
+        prior?.tracking &&
+        (!part.order || !prior.order || prior.order === part.order)
+      ) {
+        if (prior.candidate && !part.order)
+          return { ...prior, digits: part.digits ?? prior.digits, asked: false }
+        return {
+          ...part,
+          order: part.order ?? prior.order,
+          digits:
+            part.digits ??
+            (prior.candidate && prior.candidate !== part.order ? undefined : prior.digits),
+        }
+      }
+      return part
+    }
     if (!part.order && !part.digits) return
     if (!tracking) return { tracking: false }
     if (part.order && prior?.order && part.order !== prior.order) return
@@ -191,6 +345,7 @@ export class Verification {
     this.clearTurn()
     if (current?.ambiguous) {
       this.context = current
+      this.expires = Math.min(this.expires, performance.now() + confirmationMs)
       this.transition('clarify_identifier')
     } else if (current?.tracking && reason) {
       this.context = current
@@ -201,10 +356,37 @@ export class Verification {
     }
     return { current, reason }
   }
-  endTurn() {
+  endTurn(output = '') {
+    this.finishTurn()
+    const candidate = this.suggestion
+    if (!candidate || !this.context) return
+    const question = output
+      .trim()
+      .replace(/[?।.!]+$/u, '')
+      .trim()
+    const match =
+      /^(?:did you mean|is (?:that|your order (?:id|number))) (?:order )?(.+)$/iu.exec(question) ??
+      /^क्या (?:आपका )?ऑर्डर (?:आईडी |नंबर )?(.+) है$/u.exec(question) ??
+      /^kya (?:aapka )?order (?:id |number )?(.+) hai$/iu.exec(question)
+    this.context.asked = !!match && normalizeId(match[1]!) === candidate
+    this.trace?.(
+      this.context.asked
+        ? 'identifier question matched'
+        : 'identifier awaiting on-screen confirmation',
+    )
+  }
+  private finishTurn() {
     // Provider turnComplete commonly follows a tool response. Do not consume a retry twice.
     if (this.afterLookup) {
       this.afterLookup = false
+      return
+    }
+    if (!this.turn) {
+      this.expire()
+      return
+    }
+    if (this.allowCancellation && policyQuestion(this.transcript) && !this.context?.ambiguous) {
+      this.clearTurn()
       return
     }
     const { reason } = this.collect()
@@ -218,7 +400,9 @@ export class Verification {
       this.trace?.('tool rejected · ' + why)
       if (!reason || why === 'limit' || why === 'unsupported') {
         this.context = retainIntent ? { tracking: true } : undefined
-        this.expires = retainIntent ? performance.now() + lifetime : 0
+        this.expires = retainIntent
+          ? performance.now() + (this.allowCancellation ? idleMs : confirmationMs)
+          : 0
         this.transition('verification_failed')
       }
       return undefined
@@ -227,7 +411,10 @@ export class Verification {
       reject('unsupported')
       return undefined
     }
-    if (++this.attempts > 3) return reject('limit')
+    if (this.attempts >= 3) return reject('limit')
+    // Clarification requests cannot query an order. Do not exhaust the
+    // caller's budget before they have supplied a complete pair.
+    if (!reason) this.attempts++
     if (reason) return reject(reason)
     const raw = argumentsSchema.safeParse(args)
     const parsed = raw.success
@@ -241,7 +428,7 @@ export class Verification {
     this.rejection = success ? undefined : 'mismatch'
     if (!success) {
       this.context = { tracking: true }
-      this.expires = performance.now() + lifetime
+      this.expires = performance.now() + (this.allowCancellation ? idleMs : confirmationMs)
     }
     this.transition(success ? 'verified' : 'verification_failed')
     this.trace?.(success ? 'tool verified' : 'tool rejected · mismatch')

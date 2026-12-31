@@ -2,13 +2,31 @@
 
 A multilingual Aura Skincare voice assistant for the Datastraw assessment. The React application streams voice through an Express WebSocket relay to Gemini Live. The validated Phase 0 experiment remains independently runnable in prototype/.
 
+## Evaluator tour
+
+Open `/` to call Aura Skincare in English, Hindi or Hinglish. Track the synthetic order ORD-103 with phone suffix 1177, ask which products it contains and switch to cancellation. The backend checks the order again and waits for separate consent. Ask for a human to create a simulated handoff card. Open `/manager` with the privately supplied access code to change voice settings, review history and analytics, or restore the six demonstration orders.
+
+```mermaid
+flowchart LR
+  Browser["React + Web Audio"] <-->|"PCM / events over WSS"| API["Express voice relay"]
+  API <-->|"Gemini Live session"| Gemini
+  API <-->|"Parameterized SQL and transactions"| Neon["Neon PostgreSQL"]
+  Manager["React manager portal"] <-->|"HTTPS + manager code"| API
+```
+
+Use the [hosting runbook](docs/DEPLOYMENT.md), [technical decisions](DECISIONS.md), [interview notes](INTERVIEW_PREPARATION.md) and [submission checklist and demo script](docs/SUBMISSION.md).
+
+## Performance evidence
+
+The reference prototype measured six synthetic speech turns at 1,103–1,496 ms, median 1,208 ms. An isolated PostgreSQL run measured successful lookups at 384–400 ms and a sequential cancellation at 491 ms. These measurements cover different paths. The final hosted speech-end-to-audible-playback target is below 2,000 ms and awaits physical acceptance. The final release presents committed lookup, mismatch, cancellation and handoff replies immediately. General Gemini PCM waits for completed captions. Protected replies use an installed local voice or visible text.
+
 ## Start on Windows
 
 Use Node 22.22.3 and npm 10.9.8 or a compatible release. Run in PowerShell.
 
 ```powershell
 Set-Location 'D:\04_Projects\aria-ai'
-npm.cmd install
+npm.cmd ci
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 npm.cmd run dev
 ```
@@ -23,6 +41,7 @@ Keep the ignored root .env local. Do not overwrite an existing file. Shell varia
 
 | Variable          | Default or purpose                                                            |
 | ----------------- | ----------------------------------------------------------------------------- |
+| PUBLIC_API_ORIGIN | Exact HTTPS backend origin for hosted mode. Leave unset on localhost.         |
 | NODE_ENV          | development, test or production                                               |
 | PORT              | 4000 on loopback                                                              |
 | WEB_ORIGIN        | http://127.0.0.1:5173 without a trailing slash                                |
@@ -67,7 +86,7 @@ These are the initial section 5 assessment fixtures. Each listed item is one ord
 | ORD-105 | 7345      | Shipped          | Skincare Gift Box           | ₹2,799 | Prepaid |
 | ORD-106 | 2468      | Delivered        | Rose Toner (glass bottle)   | ₹450   | COD     |
 
-## Phase 5 tools
+## Order tools
 
 The API verifies caller speech and Zod-validated tool fields against Neon. get_order_details returns verified order facts. cancel_order persists a cancellation only after an explicit cancellation request, verified Processing order, spoken order readback and a separate clear yes. A confirmed cancellation is durable. Reseeding preserves it. Use an isolated database for a positive physical cancellation test.
 
@@ -77,7 +96,7 @@ See [architecture](docs/ARCHITECTURE.md#phase-5-live-tools), [physical tests](do
 
 ## Manager settings
 
-Open `/` to talk to Aria. Choose Manager portal (`/manager`) for voice settings, `/manager/history` for call records or `/manager/analytics` for statistics. Vite supports direct links and refresh. Other static hosts must serve `index.html` for these routes. The demo uses a single shared PostgreSQL row. Use the exact local origin above. There is no manager authentication. Do not publish or reverse proxy this API. On a fresh empty database run npm.cmd run db:migrate and npm.cmd run db:seed once before calling.
+Open `/` to talk to Aria. Choose Manager portal (`/manager`) for voice settings, `/manager/history` for call records or `/manager/analytics` for statistics. Vite supports direct links and refresh. Other static hosts must serve `index.html` for these routes. The demo uses a single shared PostgreSQL row. Use the exact local origin above. Set MANAGER_ACCESS_CODE in the ignored root .env before starting the API. Choose a private random code of 8–128 printable ASCII characters without spaces. Never use a VITE_ variable for this. Missing or empty configuration leaves the manager locked. Customers can still call without a code. Unlock once per tab and use Lock manager after the demo. Reloading also clears access. Hosted assessment demos require the HTTPS configuration in docs/DEPLOYMENT.md. On a fresh empty database run npm.cmd run db:migrate and npm.cmd run db:seed once before calling.
 
 | Control             | Default     | Options and timing                                                     |
 | ------------------- | ----------- | ---------------------------------------------------------------------- |
@@ -90,17 +109,19 @@ Open `/` to talk to Aria. Choose Manager portal (`/manager`) for voice settings,
 
 Call language on the customer page applies to one call and then resets. Use brand default reads the saved manager preference at connection time. Auto-detect explicitly enables language matching. Call history shows the effective setting under At start and reports transcript language separately.
 
-Try speed or tone during a call. Save settings commits the changes and shares the live pair with active calls on this API. Save or reload edits before starting another call. If another tab saved first, reload the saved version before editing. Reset to defaults immediately saves just the voice controls. Reloading discards local edits. Use the same tab and portal links to keep a call running while adjusting speed and tone. Back and Forward also preserve the session. A full reload disconnects it. The separate demo order reset is disabled pending Phase 10. Routes provide no access control.
+Try speed or tone during a call. Save settings commits the changes and shares the live pair with active calls on this API. Save or reload edits before starting another call. If another tab saved first, reload the saved version before editing. Reset to defaults immediately saves just the voice controls. Reloading discards local edits. Use the same tab and portal links to keep a call running while adjusting speed and tone. Back and Forward also preserve the session. A full reload disconnects it. Reset demo data requires confirmation and restores the six original assessment orders, including item details and verification digits. It preserves call records, tool logs and manager settings. Finish active calls first. If a transaction is busy, wait for it to finish before trying again. If the result is uncertain, verify the order before repeating the operation.
 
 Use one supported directive per line. Try “Keep responses polite and avoid technical terminology”, “Avoid jargon”, “Use simple words” or one explicit manager offer such as “Offer: 10% off orders above ₹999”. This is an example, not an active promotion. Arbitrary instructions are rejected, including policy changes. Never enter personal data or credentials.
 
 Preview uses a short Gemini Live session without microphone input or tools and consumes provider quota. Stop with Stop voice sample or Stop preview. Completed samples are reused in this page's memory by voice until refresh. Finish a call before previewing. Confirm free quota first. The audio worklet uses waveform overlap to limit pitch changes. Physical intelligibility and tone compliance still need testing. See docs/ARCHITECTURE.md for API details.
 
-### Phase 4.2 voice verification
+### Voice verification
 
 Automatic language selection is the default. Save Hindi under Language, then start a new call. Save Auto-detect before multilingual tests. The saved preference takes precedence over ARIA_LANGUAGE in production calls.
 
-For a tracking lookup, say “Track my order”, then “ORD103”, then “Phone number is 1177.” If Aria is unsure what you need, repeat the tracking request. For uncertain prefixes, spell the complete ID again. A bare yes never confirms a guessed ID. No more than three lookup attempts are allowed per call. All six official IDs are supported.
+For a tracking lookup, say “Track my order”, then “ORD103”, then “Phone number is 1177.” If Aria is unsure what you need, repeat the tracking request. For ORT, OID or RD with clear digits, Aria can ask “Did you mean ORD-103?” Confirm only if the full ID is right. Say “Yes” after the exact question or use the matching on-screen button. Say “No” for a different ID and supply the correct details. Confirmation triggers exact verification and never approves a cancellation. Three complete verification attempts are allowed per call, shared by voice and typed entry. Incomplete clarifications cannot read an order.
+
+During a call, open **Trouble speaking?** to type the full ORD-prefixed ID (ORD103 or ORD-103) and four digits or request a simulated handoff. Select Request cancellation before verification if needed. After Aria repeats the correct order, answer clearly or use the matching Yes or No control within 30 seconds. If Aria does not repeat the order, do not assume a cancellation. Verify the status again in a new call. Use Technical diagnostics for sanitized verification state, timing and tool outcomes. Never share raw transcripts or recordings containing personal data. All six official IDs are supported.
 
 Start with $env:NODE_ENV = 'development' and npm.cmd run dev. In Technical diagnostics, read the Verification entries in order. Look for transcript arrival, detected intent, exact or ambiguous identification, missing evidence, state changes, lookup wait and outcome. These categorical messages omit caller text and credentials. The separate live transcript still contains customer speech. Use synthetic data only. See [Phase 4.2 retests](docs/REQUIREMENTS.md#phase-42-retest).
 
@@ -155,7 +176,7 @@ Run npm.cmd run db:migrate on the configured database before using voice calls. 
 
 No recording of microphone or playback audio is saved. History masks detected credentials and number words, which can also hide harmless details. The live transcript still displays provider text. Free speech can contain personal data that escapes automatic redaction. Avoid sensitive information in calls and searches. Records remain until an authorized retention process removes them. There is no deletion endpoint.
 
-History uses the same local-only access restrictions as settings. Every trusted local demo user can read it. Never expose the demo through a public proxy. Manager authentication, authorization, tenant isolation and retention controls are prerequisites for public access. Analysis runs locally after calls and adds zero Gemini requests. The language, intent and sentiment labels are estimates. See docs/ARCHITECTURE.md for contracts and limitations.
+History uses the same manager code, host and origin checks as settings. Use synthetic data only. A customer production service would also need individual identities, tenant isolation and a retention policy. Analysis runs locally after calls and adds zero Gemini requests. The language, intent and sentiment labels are estimates. See docs/ARCHITECTURE.md for contracts and limitations.
 
 ## Manager analytics
 

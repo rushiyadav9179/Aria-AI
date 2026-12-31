@@ -1,3 +1,4 @@
+import { allowedBrowser, matches, windowLimit } from '../access.js'
 import type { Journal, Journals } from '../journal.js'
 import { silenceMessages, type Reason } from '@aria/shared'
 import type { Settings } from '../settings.js'
@@ -26,13 +27,16 @@ export function attachVoice(
     maxPayload: config.VOICE_MAX_MESSAGE_BYTES,
     perMessageDeflate: false,
   })
+  const upgrades = windowLimit(30)
+  const attempts = windowLimit(8)
   const stops = new Set<() => void>()
   let stopping = false
   server.on('upgrade', (req, socket, head) => {
     const reject = (status: string) =>
       socket.end('HTTP/1.1 ' + status + '\r\nConnection: close\r\n\r\n')
     if (req.url !== voicePath) return reject('404 Not Found')
-    if (req.headers.origin !== config.WEB_ORIGIN) return reject('403 Forbidden')
+    if (!allowedBrowser(req, config)) return reject('403 Forbidden')
+    if (!upgrades()) return reject('429 Too Many Requests')
     if (stopping || hub.clients.size >= config.VOICE_MAX_CONNECTIONS)
       return reject('503 Service Unavailable')
     hub.handleUpgrade(req, socket, head, (ws) => hub.emit('connection', ws, req))
@@ -66,6 +70,7 @@ export function attachVoice(
       alive = true,
       first = true,
       setup = false
+    let lastAssist = -Infinity
     let frames = 0,
       endpoint: number | undefined,
       windowStart = performance.now(),
@@ -190,10 +195,23 @@ export function attachVoice(
       const result = controlSchema.safeParse(json)
       if (!result.success) return finish('Invalid voice control.')
       const msg = result.data
+      if (msg.type === 'tone' || msg.type === 'start') {
+        const code = msg.accessCode
+        delete msg.accessCode
+        if (msg.type === 'tone' || msg.preview) {
+          if (!attempts(false)) return finish('Manager access limited. Wait a minute.')
+          if (!matches(config, code)) {
+            attempts()
+            return finish('Manager access required for voice controls.')
+          }
+        }
+      }
       try {
         if (msg.type === 'end') return finish(undefined, msg.reason)
         if (msg.type === 'inactivity' && ready && !preview) {
-          journal?.notice(silenceMessages[msg.language][msg.closing ? 1 : 0])
+          const text = silenceMessages[msg.language][msg.closing ? 1 : 0]
+          journal?.notice(text)
+          live?.notice?.(text)
           return
         }
         if (msg.type === 'start' && !started) {
@@ -235,6 +253,15 @@ export function attachVoice(
             return
           }
           activate()
+        } else if (ready && live?.assist && !preview && msg.type === 'assist') {
+          if (
+            msg.request.action !== 'decision' &&
+            msg.request.action !== 'identifier' &&
+            now - lastAssist < 1000
+          )
+            return send({ type: 'feedback', message: 'Please wait a second before trying again.' })
+          lastAssist = now
+          live.assist(msg.request)
         } else if (ready && live && !preview && msg.type === 'tone') {
           if (currentTone !== msg.tone) live.tone(msg.tone)
           currentTone = msg.tone

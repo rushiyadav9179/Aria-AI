@@ -6,25 +6,25 @@ Checkpoint 1504414 contains the reference prototype. It captures 16 kHz mono PCM
 
 ## Proposed internal roadmap, Phases 0–14
 
-This is the team’s proposed sequence. Datastraw has not supplied an official roadmap. Phase 9.1 is the current stopping point. Phases 10–14 require approval.
+This is the team’s proposed sequence. Datastraw has not supplied an official roadmap. The final execution brief authorized phases 11–14 and defined the release scope below.
 
-| Phase | Scope                                                                        | Status                               |
-| ----- | ---------------------------------------------------------------------------- | ------------------------------------ |
-| 0     | Validate the standalone voice prototype                                      | Completed                            |
-| 1     | Workspace foundation, typed contracts, shell, API health and offline tests   | Implemented                          |
-| 2     | Migrate the validated voice pipeline with regression comparisons             | Implemented, live validation pending |
-| 3     | PostgreSQL database and synthetic business data on Neon                      | Implemented and verified             |
-| 4     | Aria intelligence, seven mandatory policies and guardrails                   | Implemented, live validation pending |
-| 5     | Database-backed order lookup, cancellation and human handoff                 | Implemented, live validation pending |
-| 6     | Manager settings UI and persistence                                          | Implemented, user reports 14/14      |
-| 7     | Persistent call records, conversation analysis and history                   | Implemented, physical retest pending |
-| 8     | Manager analytics dashboard                                                  | Implemented                          |
-| 9     | Separate customer and manager portals                                        | Implemented                          |
-| 10    | Manager access security and secure demo reset                                | Proposed                             |
-| 11    | Refine accessibility and responsive interaction                              | Proposed                             |
-| 12    | Review privacy, misuse prevention and permission boundaries                  | Proposed                             |
-| 13    | Benchmark sustained latency, reliability and free-tier capacity              | Proposed                             |
-| 14    | Run end-to-end assessment scenarios and prepare a candidate-reviewed handoff | Proposed                             |
+| Phase | Scope                                                                      | Status                                 |
+| ----- | -------------------------------------------------------------------------- | -------------------------------------- |
+| 0     | Validate the standalone voice prototype                                    | Completed                              |
+| 1     | Workspace foundation, typed contracts, shell, API health and offline tests | Implemented                            |
+| 2     | Migrate the validated voice pipeline with regression comparisons           | Implemented, live validation pending   |
+| 3     | PostgreSQL database and synthetic business data on Neon                    | Implemented and verified               |
+| 4     | Aria intelligence, seven mandatory policies and guardrails                 | Implemented, live validation pending   |
+| 5     | Database-backed order lookup, cancellation and human handoff               | Implemented, live validation pending   |
+| 6     | Manager settings UI and persistence                                        | Implemented, user reports 14/14        |
+| 7     | Persistent call records, conversation analysis and history                 | Implemented, physical retest pending   |
+| 8     | Manager analytics dashboard                                                | Implemented                            |
+| 9     | Separate customer and manager portals                                      | Implemented                            |
+| 10    | Manager access, transactional demo reset and voice fixes                   | Implemented                            |
+| 11    | Reliability and latency                                                    | Implemented                            |
+| 12    | Free hosted deployment                                                     | Configured, account connection pending |
+| 13    | README and technical decisions                                             | Prepared                               |
+| 14    | Submission and interview materials                                         | Draft ready for candidate review       |
 
 ## Known issues to carry forward
 
@@ -196,3 +196,67 @@ All 351 tests passed (14 shared, 290 API, 34 web and 13 prototype). Typecheck, l
 Customer language overrides apply at call start and reset on disconnect. The existing voice snapshot records the effective preference, including auto. Transcript language remains independent. The manager default and policies are unchanged.
 
 All 354 tests passed (14 shared, 292 API, 35 web and 13 prototype). Typecheck, lint and production build passed with the existing Zod build warnings. Chrome with a simulated microphone and mock provider verified all five choices, including reverting to the saved English default after Hindi, and live speed and tone across portal navigation. No Gemini calls or database changes. Actual spoken language matching still requires physical testing.
+
+## Phase 10 validation
+
+Started from 161ca4c and reviewed the original assessment. The recognition grammar missed grouped digits, dotted prefixes and several everyday Hindi and Hinglish phrases. Expanded these patterns and the bounded readback and consent lists. Exact caller and tool agreement, Processing, version checks and separate final consent still apply. These are reproducible parser limitations. Actual recognition quality depends on the provider.
+
+Manager routes, manager API requests, voice previews and live tone changes now require a shared server-configured code. Customer calls remain public. Local memory limits clear on restart. No code is provisioned in the repository. Configure MANAGER_ACCESS_CODE locally and restart before testing.
+
+The first web run had four failures after the access gate changed navigation and preview setup. Updated the tests to exercise locked and unlocked workflows. All 369 tests then passed (14 shared, 306 API, 36 web, 13 prototype). Typecheck, lint and build passed with existing Zod warnings. The isolated PostgreSQL suites verified concurrent cancellation, a subsequent Cancelled lookup, handoff records, reset conflicts, all six restored orders, retained settings and history, and rejection of stale confirmation after reset. Rollback and disposable schema cleanup passed. No demo orders were modified.
+
+Chrome used simulated audio, a mock provider, temporary settings and a reset stub. Verified locked direct routes, unlocking during a public call, speed and tone, five language selections, a verified handoff card with reason and summary, reset dismissal, confirmation and relocking. Real microphone, audible confirmation and Gemini transcription still need manual checks with synthetic examples and verified free quota. Use a disposable database for cancellation and reset checks.
+
+## Phase 10.1 runtime investigation
+
+Read-only inspection found 17 saved calls with 30 linked lookups (15 incomplete, 12 failed, 3 invalid arguments), zero cancellation tool invocations and two handoff requests (one recorded). Masked histories included missing and ambiguous prefixes. Four calls had three incomplete lookups before later failures. An offline replay reproduced lockout before any order query. The stored data cannot recover exact digits, per-fragment timing, finality flags or the cause of each reported failure. No evidence justified changing the 16 kHz audio path.
+
+Only complete evidence pairs now consume the three attempts. Clarification can continue without an order read. Missing and explicitly partial input have a longer bounded wait. Separate turns retain unambiguous evidence within expiry. Ambiguous identifiers, wrong digits and nonfinal consent still fail closed. Technical diagnostics in development report recognized intent, state, tool name, wait, readback, consent category, handoff reason and database timings without credential values. During a call use the typed form if recognition repeatedly fails. The same session and audit checks apply.
+
+Validation passed 379 tests (14 shared, 315 API, 37 web, 13 prototype), both PostgreSQL suites, typecheck, lint and production build with existing Zod warnings. An initial mock wait expired at the new transcript deadline and leaked into the next test. Its assertion timeout now exceeds the deadline. A PostgreSQL connection reset crashed the first integration process. Verified and removed its disposable schema, added checked-out client error handling without write replay, and reran successfully.
+
+Two Chrome passes through the production build used a fake microphone, mocked SDK transport and separate temporary PostgreSQL schemas. Verified 640-byte PCM packets at 16 kHz, late transcript handling, rejection, typed and transcript-driven consent, persistent cancellation, a fresh lookup, handoff card and history. The first automation attempt timed out locating the typed form. The retry selected the request field directly. Temporary schemas were removed. No live Gemini, physical microphone, spoken response or speaker playback validation was performed. Retest with synthetic details and verified free quota only.
+
+## Phase 10.2 identifier clarification
+
+The latest two calls contained ambiguous prefixes and 13 incomplete tool results. The grammar discarded the suffix on ambiguity and the prompt required restatement. For a clear tracking or cancellation request, ORT, OID and RD can now prompt a short spelling check. The server binds a final yes to a matching question or validates a one-use button for that suggestion. The retained suffix stays in the call's evidence window. Only an exact database match releases status. Confirmation of the ID cannot approve a cancellation.
+
+Chrome reproduced rejection of compact ORD103 by the previous HTML input. The form and server now normalize compact, spaced and hyphenated ORD spellings. A completed provider tool no longer blocks typed verification merely because the turn has not ended. Concurrent requests are still rejected. The browser test also reproduced the shared attempt limit on a fourth complete request, which now prompts a new call. Stored logs cannot identify a specific failed typed submission.
+
+Manual check with synthetic details only. Say “Track my order ORT103. My phone number digits are 1177.” Expect “Did you mean ORD-103?” Answer yes and expect Processing for the original fixture. Repeat in a fresh call with 9999 and expect no status. Reject the proposed ID and verify the full ID is requested. In another call, enter ORD103 and 1177 directly. Physical recognition and audible responses remain unverified.
+
+Validation passed 395 tests (14 shared, 331 API, 37 web and 13 prototype), typecheck, lint, production build and the isolated PostgreSQL suites. Chrome used simulated input and mocked Gemini events with a real disposable database. The first check matched both transcript and prompt, so the harness targeted the prompt specifically. The final run verified spoken and button confirmation, the attempt limit message, compact typed credentials in a fresh call, cancellation and history. Temporary schemas were removed.
+
+## Phase 10.3 — Conversation state and tool synchronization
+
+Read-only inspection showed successful lookups followed by repeated incomplete requests and an incomplete handoff. Masked history cannot establish the exact digits or audio. The executor discarded the grant before every tool and on intervening transcripts. The prompt required fresh credentials for cancellation. A correction could finish the provider turn before its lookup resolved. Provider captions and PCM previously bypassed outcome checks.
+
+The existing session now keeps compatible partial fields and intent, rechecks the exact pair and row version for same-order follow-ups within the original 30 seconds, and revokes authorization on conflicting evidence. Identifier assent only permits a lookup. A separate matching readback and final affirmative are required to cancel a Processing order. Explicit requests can recover omitted or misdirected tool calls. Duplicate provider requests cannot replace the first result. Unclear fragments never count as consent.
+
+Protected replies come from fixed localized text and backend outcomes. The browser uses an installed local voice at the selected rate or displays text if unavailable. This voice may differ from the Gemini voice. General replies wait for completed captions before audio release, adding latency. Uncaptioned audio is withheld. Caption screening cannot independently verify the waveform or cover every paraphrase. Previews remain separate.
+
+Validation covered 411 passing automated tests (14 shared, 346 API, 38 web and 13 prototype). The prior typed tests assumed a future provider readback. They now verify the local readback precedes the single-use challenge. A parallel validation run timed out starting web workers. The standalone suite passed. Typecheck, lint, production build and isolated PostgreSQL integration passed. Muted Chrome with simulated microphone input, mocked Gemini and a disposable PostgreSQL schema checked ID clarification, intent switch, rejection, a changed suffix with false provider success, typed cancellation, fresh lookup and handoff history. Temporary schemas were removed.
+
+Manual retest on isolated test data. Track ORT103 with 1177 and confirm the spelling. Expect Processing for the original fixture. Within 30 seconds say “अब इसे रद्द कर दो”. Expect the order-specific cancellation question without asking for credentials. Decline and give 9999. Expect no protected status. In another call ask for a human and inspect the simulated card and history. Separately repeat the cancellation flow with explicit consent and check persistence. Physical recognition, voice availability, playback and latency remain unverified.
+
+## Phase 10.4 — Active-call conversation memory
+
+Aria retains the current finalized message and its ten predecessors per call. Live already receives microphone turns and its own output. The adapter appends missing on-screen actions, locally presented replies and changed backend state with incremental client content and turnComplete set to false. The application redacts memory before synchronization and clears it on close. The local window has an exact message count. Gemini manages its own native context.
+
+The earlier 30-second grant, missing locally delivered readbacks and broad transcript screening interrupted valid follow-ups. Verification now allows two minutes of inactivity and five minutes total per grant. Identity changes invalidate it. Cancellation consent has its own 30-second deadline. Follow-ups can request verified order items, ask about delivery, decline cancellation and request a human after failed verification. Policy answers can use existing brand rules when caption screening suppresses a valid response.
+
+Validation passed 417 tests, including 352 API, 38 web, 14 shared and 13 prototype tests. The interrupted-session regression now expects the backend to await a real caller request. Typecheck, lint and production build passed. Chrome exercised tracking, item lookup, delivery, cancellation refusal, wrong credentials and returns using synthetic microphone input, a mocked provider and a mock order store. DNS resolution of the configured PostgreSQL host prevented the database-backed browser run. Physical Gemini testing and audible latency measurements remain pending. Memory synchronization adds bounded local work and a context update when needed. General PCM playback still waits for completed captions.
+
+## Final release validation (Phases 11–14)
+
+Verified the uncommitted Phase 11–14 release work after takeover:
+
+- **Offline checks passed**: `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`, `npm run build` and `npm run test:prototype` all exited 0. The two existing Rollup Zod annotation warnings remain.
+- **Automated test count**: **420 passed** (14 shared, 355 API, 38 web, 13 prototype), up 3 API tests from the 417 Phase 10.4 baseline.
+- **Database checks**: `npm run db:check` connected to Neon PostgreSQL successfully. `npm run db:test` passed completely (isolated schema rollback confirmed, history persistence passed, isolated analytics passed, reset/conflict/retention/confirmed-identifier checks passed, concurrent tool integration passed, and the isolated concurrency schema was removed). Representative Neon Free timings: `lookup_success` 331–393 ms total (677 ms after reset), sequential `cancel_order` 413 ms, race winner 984 ms / loser 1,175 ms, `handoff_recorded` 276–369 ms, `history list` 285 ms, `history detail` 544 ms, summary/classification 1.49 ms, sentiment 0.15 ms.
+- **Security check**: `.env` is ignored and untracked (only `.env.example` is tracked). Scanning `apps/web/dist` (4 files) for all 3 configured `.env` secret values found 0 leaks.
+- **Documentation & submission updates**:
+  - Updated [docs/SUBMISSION.md](../docs/SUBMISSION.md) email draft with the exact recipients (`To: ozair.shaikh@datastraw.in, aryan.jaiswal@datastraw.in`, `CC: talent@datastraw.in`) and subject (`AI Voice Agent Assignment - Rushikesh Shyam Yadav`). Not sent automatically.
+  - Added the explicit 50 simultaneous calls bottleneck analysis to [DECISIONS.md](../DECISIONS.md).
+  - Updated [docs/ARCHITECTURE.md](ARCHITECTURE.md) line 67 to reflect hosted mode (`PUBLIC_API_ORIGIN`).
+- **Deployment blockers**: No Git remote is configured, and `gh`, `vercel` and `render` CLIs are not installed locally. Creating the GitHub repository, pushing the branch, and connecting Vercel/Render accounts remain pending user actions. No physical microphone testing was performed in this session.

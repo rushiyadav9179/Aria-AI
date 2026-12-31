@@ -3,14 +3,17 @@ import request from 'supertest'
 import { createApp } from '../src/app.js'
 import { parseEnv } from '../src/env.js'
 import { percentage } from '../src/analytics.js'
-const config = parseEnv({})
+const config = parseEnv({ MANAGER_ACCESS_CODE: 'test-only-access' })
 const setup = () => {
   const read = vi.fn()
   const app = request(createApp(config, () => {}, undefined, undefined, read))
   return {
     read,
     get: (q = '', origin = config.WEB_ORIGIN) =>
-      app.get('/api/analytics' + q).set('Origin', origin),
+      app
+        .get('/api/analytics' + q)
+        .set('Authorization', 'Bearer test-only-access')
+        .set('Origin', origin),
   }
 }
 it('handles zero denominators and rounds percentages', () => {

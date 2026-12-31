@@ -1,3 +1,4 @@
+import { CallMemory } from '../src/voice/memory.js'
 import type { Request } from '../src/intelligence/store.js'
 vi.mock('../src/intelligence/store.js', async (original) => {
   const actual = await original<typeof import('../src/intelligence/store.js')>()
@@ -20,11 +21,16 @@ vi.mock('../src/intelligence/store.js', async (original) => {
                 ? {
                     verified: true,
                     status: 'Processing',
+                    ...(op.cancel
+                      ? { order: op.pair.order_id }
+                      : op.previous
+                        ? { items: [{ name: 'Synthetic cleanser', quantity: 1, price_paise: 100 }] }
+                        : {}),
                     outcome: op.cancel ? 'confirmation_required' : 'lookup_success',
                   }
                 : actual.failure('verification_failed'),
       grant:
-        op.kind === 'lookup' && op.cancel
+        op.kind === 'lookup' && op.pair.phone_digits === '1177' && op.pair.order_id === 'ORD-103'
           ? { pair: op.pair, ref: 'private', version: '1' }
           : undefined,
       durationMs: 1,
@@ -152,28 +158,30 @@ it('adapts Gemini Live configuration, audio, transcript events, control notes an
       ],
     },
   })
-  await vi.waitFor(() =>
-    expect(mock.sendToolResponse).toHaveBeenLastCalledWith({
-      functionResponses: [
-        {
-          id: '2',
-          name: 'get_order_details',
-          response: {
-            verified: false,
-            outcome: 'verification_incomplete',
-            error: 'Verification incomplete',
-            next: 'repeat_request',
+  await vi.waitFor(
+    () =>
+      expect(mock.sendToolResponse).toHaveBeenLastCalledWith({
+        functionResponses: [
+          {
+            id: '2',
+            name: 'get_order_details',
+            response: {
+              verified: false,
+              outcome: 'verification_incomplete',
+              error: 'Verification incomplete',
+              next: 'await_request',
+            },
           },
-        },
-      ],
-    }),
+        ],
+      }),
+    { timeout: 2500 },
   )
   session.close()
   expect(mock.close).toHaveBeenCalledOnce()
   expect(fail).not.toHaveBeenCalled()
 })
 
-async function timingSession(mode = 'development') {
+async function timingSession(mode = 'development', language = 'Hindi') {
   let sequence = 0
   const events = vi.fn()
   mock.sendToolResponse.mockClear()
@@ -183,7 +191,7 @@ async function timingSession(mode = 'development') {
     return mock
   })
   const session = await openGemini(
-    parseEnv({ GEMINI_API_KEY: 'test-only', ARIA_LANGUAGE: 'Hindi', NODE_ENV: mode }),
+    parseEnv({ GEMINI_API_KEY: 'test-only', ARIA_LANGUAGE: language, NODE_ENV: mode }),
     { type: 'start', voice: 'Kore', tone: 'Friendly', preview: false },
     events,
     vi.fn(),
@@ -256,7 +264,7 @@ it.each([
     if (mode === 'boundary') await receive({ serverContent: { turnComplete: true } })
     if (mode === 'cancel') await receive({ toolCallCancellation: { ids: ['a'] } })
     if (mode === 'close') session.close()
-    await vi.advanceTimersByTimeAsync(500)
+    await vi.advanceTimersByTimeAsync(1000)
     if (['close', 'interrupt', 'cancel'].includes(mode)) expect(result()).toBeUndefined()
     else if (mode === 'unflagged')
       expect(result()).toEqual({ verified: true, outcome: 'lookup_success', status: 'Processing' })
@@ -271,7 +279,7 @@ it.each([
       await input('Track ORD-103 1177', true)
       await receive({ serverContent: { turnComplete: true } })
       await request()
-      await vi.advanceTimersByTimeAsync(500)
+      await vi.advanceTimersByTimeAsync(1000)
       expect(result()).toEqual({
         verified: false,
         outcome: 'verification_incomplete',
@@ -464,5 +472,409 @@ it('rejects parallel requests and unknown tools without echoing arguments', asyn
   expect(replies.map((x) => x.id).sort()).toEqual(['one', 'two'])
   expect(replies.every((x) => x.response.verified === false)).toBe(true)
   expect(JSON.stringify(replies)).not.toMatch(/never|ORD103|1177/)
+  session.close()
+})
+
+it('does not lock out a later exact pair after provider clarification attempts', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const { input, receive, request, result, session } = await timingSession()
+    for (const phrase of ['Track my order', 'Track ORT103', 'Track my order', 'Track ORD103']) {
+      await input(phrase)
+      await request()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(result().outcome).toBe('verification_incomplete')
+      await receive({ serverContent: { turnComplete: true } })
+    }
+    await input('My order ID is ORD-103')
+    await input('and my phone number is 1177')
+    await request()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(result().outcome).toBe('lookup_success')
+    session.close()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+it.each([true, false])(
+  'typed verification and explicit decision %s require a real matching readback and one-use challenge',
+  async (confirm) => {
+    const { session, events } = await timingSession()
+    mock.sendRealtimeInput.mockClear()
+    const submit = session.assist!
+    const wait = () => new Promise<void>((resolve) => setImmediate(resolve))
+    submit({ action: 'verify', intent: 'cancel', order: 'ORD-103', digits: '1177' })
+    await wait()
+    const actions = () => events.mock.calls.map(([e]) => e).filter((e) => e.type === 'tool')
+    expect(actions()[0].outcome).toBe('confirmation_required')
+    const readback = events.mock.calls.findIndex(
+      ([e]) => e.localVoice === 'Hindi' && e.text === 'क्या मैं ऑर्डर ORD-103 रद्द कर दूँ?',
+    )
+    expect(readback).toBeGreaterThanOrEqual(0)
+    expect(events.mock.calls.findIndex(([e]) => e.type === 'challenge')).toBeGreaterThan(readback)
+    expect(mock.sendRealtimeInput).not.toHaveBeenCalled()
+    const challenge = events.mock.calls.find(([e]) => e.type === 'challenge')![0]
+    const decision = {
+      action: 'decision' as const,
+      order: 'ORD-103',
+      token: challenge.token,
+      confirm,
+    }
+    submit(decision)
+    await wait()
+    submit({ ...decision, confirm: true })
+    await wait()
+    expect(actions().filter((e) => e.outcome === 'cancelled')).toHaveLength(confirm ? 1 : 0)
+    expect(JSON.stringify([events.mock.calls, mock.sendRealtimeInput.mock.calls])).not.toContain(
+      '1177',
+    )
+    session.close()
+  },
+)
+it('shares the three exact attempts across typed and voice credentials', async () => {
+  const { session, input, request, events } = await timingSession()
+  for (let i = 0; i < 3; i++) {
+    session.assist!({ action: 'verify', intent: 'track', order: 'ORD-103', digits: '9999' })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  }
+  await input('Track ORD103 phone 1177', true)
+  await request()
+  const results = events.mock.calls.filter(([e]) => e.type === 'tool')
+  expect(results).toHaveLength(4)
+  expect(events).toHaveBeenCalledWith({
+    type: 'feedback',
+    message: 'Verification limit reached. Start a new call to try again.',
+  })
+  expect(results.every(([e]) => !e.verified && !e.order && !e.status)).toBe(true)
+  session.close()
+})
+
+it('waits for an initial late final transcript after tool-first delivery', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+  try {
+    const { session, request, input, result } = await timingSession()
+    await request()
+    await vi.advanceTimersByTimeAsync(750)
+    expect(result()).toBeUndefined()
+    await input('मुझे अपना ऑर्डर ओ आर डी १०३ ट्रैक करना है। फोन नंबर ११७७', true)
+    expect(result().outcome).toBe('lookup_success')
+    session.close()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('verifies a confirmed ORT103 transcription even when no second provider tool is sent', async () => {
+  const { session, input, receive, events } = await timingSession()
+  await input('Track my order ORT103. My phone number digits are 1177.', true)
+  await receive({
+    serverContent: { outputTranscription: { text: 'Did you mean ORD-103?' }, turnComplete: true },
+  })
+  expect(events.mock.calls.some(([e]) => e.type === 'tool')).toBe(false)
+  await input('Yes.', true)
+  await receive({ serverContent: { turnComplete: true } })
+  const records = events.mock.calls.map(([e]) => e).filter((e) => e.type === 'tool')
+  expect(records).toHaveLength(1)
+  expect(records[0]).toMatchObject({ outcome: 'lookup_success', verified: true })
+  expect(JSON.stringify(events.mock.calls.filter(([e]) => e.type !== 'transcript'))).not.toContain(
+    '1177',
+  )
+  session.close()
+})
+it('binds identifier buttons to one pending suggestion and consumes them once', async () => {
+  const { session, input, receive, events } = await timingSession()
+  await input('Track RD103 phone 1177', true)
+  await receive({ serverContent: { turnComplete: true } })
+  const offer = events.mock.calls.find(([e]) => e.type === 'identifier')![0]
+  const request = {
+    action: 'identifier' as const,
+    order: offer.order,
+    token: offer.token,
+    confirm: true,
+  }
+  session.assist!({ ...request, order: 'ORD-104' })
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  expect(events.mock.calls.some(([e]) => e.type === 'tool')).toBe(false)
+  session.assist!(request)
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  session.assist!(request)
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  expect(events.mock.calls.filter(([e]) => e.outcome === 'lookup_success')).toHaveLength(1)
+  session.close()
+})
+
+it('tracks a corrected ID, switches language and intent, then cancels only on the next explicit consent', async () => {
+  const { session, events, input, receive } = await timingSession('development', 'auto')
+  const say = async (text: string) => {
+    await input(text, true)
+    await receive({
+      serverContent: {
+        outputTranscription: { text: 'Please give your credentials again.' },
+        turnComplete: true,
+      },
+    })
+  }
+  const outcomes = () =>
+    events.mock.calls.filter(([e]) => e.type === 'tool').map(([e]) => e.outcome)
+  await say('Track ORT103 phone 1177')
+  await say('Yes')
+  expect(outcomes()).toEqual(['lookup_success'])
+  await say('अब इसे रद्द कर दो')
+  expect(outcomes()).toEqual(['lookup_success', 'confirmation_required'])
+  expect(events).toHaveBeenCalledWith(
+    expect.objectContaining({ localVoice: 'Hindi', text: 'क्या मैं ऑर्डर ORD-103 रद्द कर दूँ?' }),
+  )
+  await say('Haan ji')
+  expect(outcomes()).toEqual(['lookup_success', 'confirmation_required', 'cancelled'])
+  expect(JSON.stringify(events.mock.calls)).not.toContain('give your credentials')
+  session.close()
+})
+it('rejects stale provider digits and suppresses false speech and captions after a prior success', async () => {
+  const { session, events, input, request, receive, result } = await timingSession()
+  await input('Track ORD103 phone 1177', true)
+  await request()
+  await receive({ serverContent: { turnComplete: true } })
+  expect(result().verified).toBe(true)
+  await input('मेरे फोन के अंतिम चार अंक नौ नौ नौ नौ हैं', true)
+  await receive({
+    serverContent: {
+      modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm', data: 'AAAA' } }] },
+    },
+  })
+  await request('1177')
+  await receive({
+    serverContent: {
+      outputTranscription: { text: 'Verified, order cancelled, transferred.' },
+      turnComplete: true,
+    },
+  })
+  expect(result().verified).toBe(false)
+  expect(
+    events.mock.calls.some(([e]) => Buffer.isBuffer(e) || e.text?.includes('transferred')),
+  ).toBe(false)
+  expect(events).toHaveBeenCalledWith(
+    expect.objectContaining({ text: expect.stringContaining('पुष्टि नहीं हुई') }),
+  )
+  await input('Cancel it', true)
+  await receive({ serverContent: { turnComplete: true } })
+  expect(events.mock.calls.some(([e]) => e.type === 'challenge')).toBe(false)
+  session.close()
+})
+it.each(['missing', 'wrong tool', 'wrong reason'])(
+  'records an explicit human request despite %s',
+  async (mode) => {
+    const { session, events, input, request, receive } = await timingSession()
+    await input('I want to speak with someone', true)
+    if (mode === 'wrong tool') await request()
+    if (mode === 'wrong reason')
+      await receive({
+        toolCall: {
+          functionCalls: [{ name: 'transfer_to_human', id: 'h', args: { reason: 'uncovered' } }],
+        },
+      })
+    await receive({ serverContent: { turnComplete: true } })
+    expect(events.mock.calls.filter(([e]) => e.outcome === 'handoff_recorded')).toHaveLength(1)
+    expect(events).toHaveBeenCalledWith(
+      expect.objectContaining({ text: expect.stringContaining('डेमो') }),
+    )
+    session.close()
+  },
+)
+
+it('ignores repeated provider calls, uses a verified order for cancellation and never treats ID confirmation as consent', async () => {
+  const { session, events, input, receive, request, result } = await timingSession()
+  const done = () => receive({ serverContent: { turnComplete: true } })
+  await input('Cancel ORT-103 phone 1177', true)
+  await done()
+  await input('yes', true)
+  await request()
+  expect(result().outcome).toBe('confirmation_required')
+  await request()
+  expect(result().outcome).toBe('duplicate')
+  await done()
+  expect(events.mock.calls.some(([e]) => e.type === 'challenge')).toBe(true)
+  await input('yes', false)
+  await done()
+  await input('yes', true)
+  await done()
+  expect(events.mock.calls.some(([e]) => e.outcome === 'cancelled')).toBe(false)
+  session.close()
+})
+it('survives an unflagged intent switch and suppresses a premature cancellation announcement', async () => {
+  const { session, events, input, receive, request } = await timingSession()
+  await input('Track ORD103 phone 1177', true)
+  await request()
+  await receive({ serverContent: { turnComplete: true } })
+  await input('I just want to cancel my order')
+  await receive({
+    serverContent: { outputTranscription: { text: 'I cancelled it.' }, turnComplete: true },
+  })
+  expect(events.mock.calls.some(([e]) => e.type === 'challenge')).toBe(true)
+  expect(events.mock.calls.some(([e]) => e.text === 'I cancelled it.')).toBe(false)
+  session.close()
+})
+it('never accepts a false handoff after a negative request', async () => {
+  const { session, events, input, receive } = await timingSession()
+  await input('Do not transfer me to a human', true)
+  await receive({
+    serverContent: { outputTranscription: { text: 'Transfer successful.' }, turnComplete: true },
+  })
+  expect(
+    events.mock.calls.some(([e]) => e.type === 'tool' || e.text === 'Transfer successful.'),
+  ).toBe(false)
+  session.close()
+})
+
+it('keeps general policy audio available on English questions beginning with Do', async () => {
+  const { session, input, receive, events } = await timingSession('development', 'auto')
+  await input('Do you offer free shipping?', true)
+  const pcm = Buffer.alloc(640)
+  await receive({
+    serverContent: {
+      outputTranscription: { text: 'Shipping is free on orders of ₹499 and above.' },
+      modelTurn: {
+        parts: [{ inlineData: { mimeType: 'audio/pcm', data: pcm.toString('base64') } }],
+      },
+      turnComplete: true,
+    },
+  })
+  expect(events).toHaveBeenCalledWith(pcm)
+  session.close()
+})
+
+it('bounds each call to ten prior messages plus current and clears all memory on close', () => {
+  const a = new CallMemory(),
+    b = new CallMemory()
+  const context = {
+    intent: 'unknown',
+    verification: 'unverified',
+    pending: null,
+    order: null,
+    candidate: undefined,
+  }
+  for (const word of ['first', 'second', 'third', 'fourth', 'fifth', 'sixth']) {
+    expect(a.finalize('request ' + word, 'reply ' + word, context, false, false)).toBeUndefined()
+  }
+  expect(a.window).toHaveLength(11)
+  expect(a.window[0]?.text).toBe('reply first')
+  expect(a.window.at(-1)?.text).toBe('reply sixth')
+  const update = a.finalize(
+    'Digits ११७७, one one seven seven, एक एक सात सात, 1177',
+    'Okay',
+    context,
+    true,
+    true,
+  )
+  expect(update).not.toMatch(/1177|११७७|one one|एक एक|reply sixth/)
+  expect(JSON.stringify(a.window)).not.toContain('1177')
+  expect(b.window).toHaveLength(0)
+  a.clear()
+  expect(a.window).toHaveLength(0)
+})
+it('shares only missing replies and state across tracking, products, policy, refusal, and fresh consent', async () => {
+  const { session, events, input, receive, request } = await timingSession('development', 'auto')
+  mock.sendClientContent.mockClear()
+  mock.sendRealtimeInput.mockClear()
+  const turn = async (text: string, output = 'What can I help you with?') => {
+    await input(text)
+    await receive({ serverContent: { outputTranscription: { text: output }, turnComplete: true } })
+  }
+  const lines = () => events.mock.calls.filter(([e]) => e.speaker === 'aria').map(([e]) => e.text)
+  await input('Track ORD-103 phone ', false)
+  expect(mock.sendClientContent).not.toHaveBeenCalled()
+  await input('1177', true)
+  await request()
+  await receive({ serverContent: { turnComplete: true } })
+  await turn('What products did I order?')
+  expect(lines().at(-1)).toContain('Synthetic cleanser')
+  await turn('How long does delivery take?', 'Your order usually arrives in 3–5 business days.')
+  expect(lines().at(-1)).toContain('3–5 business days')
+  await turn('Please cancel it')
+  expect(lines().at(-1)).toBe('Should I cancel order ORD-103?')
+  await turn('No, keep it.')
+  expect(lines().at(-1)).toContain('unchanged')
+  await turn('Yes.')
+  expect(events.mock.calls.some(([e]) => e.outcome === 'cancelled')).toBe(false)
+  await turn('Cancel my order')
+  await turn('Yes, please.')
+  expect(events.mock.calls.filter(([e]) => e.outcome === 'cancelled')).toHaveLength(1)
+  const updates = mock.sendClientContent.mock.calls.map(([u]) => u)
+  expect(updates.every((u) => u.turnComplete === false)).toBe(true)
+  const serialized = JSON.stringify(
+    updates.map((u) => JSON.parse(u.turns[0].parts[0].text.split('request. ')[1])),
+  )
+  expect(serialized).toContain('"order":"ORD-103"')
+  expect(serialized).toContain('"pending":"cancellation"')
+  expect(serialized).toContain('"intent":"products"')
+  expect(serialized).not.toMatch(/1177|phone_digits|Track ORD|How long|usually arrives|private/)
+  expect(mock.sendRealtimeInput).not.toHaveBeenCalled()
+  session.close()
+})
+it('keeps policy and human handoff available after rejected credentials, even with a spurious lookup', async () => {
+  const { session, events, input, receive, request } = await timingSession('development', 'auto')
+  await input('Track ORD103 phone 9999', true)
+  await request('9999')
+  await receive({ serverContent: { turnComplete: true } })
+  await input('How long does delivery take?', true)
+  await request()
+  await receive({
+    serverContent: {
+      outputTranscription: { text: 'Please verify your phone digits.' },
+      turnComplete: true,
+    },
+  })
+  await input('I need a human', true)
+  await receive({ serverContent: { turnComplete: true } })
+  expect(events.mock.calls.filter(([e]) => e.type === 'tool').map(([e]) => e.outcome)).toEqual([
+    'verification_failed',
+    'handoff_recorded',
+  ])
+  const lines = events.mock.calls
+    .filter(([e]) => e.speaker === 'aria')
+    .map(([e]) => e.text)
+    .join(' ')
+  expect(lines).toContain('3–5 business days')
+  expect(lines).not.toMatch(/Processing|repeat that|verify your phone/)
+  session.close()
+})
+
+it('sends a silent revocation once on expiry and preserves a completed lookup through ordinary interruption', async () => {
+  vi.useFakeTimers({ toFake: ['performance'] })
+  try {
+    const { session, input, receive, events } = await timingSession()
+    mock.sendClientContent.mockClear()
+    await input('Track ORD103 phone 1177', true)
+    await receive({ serverContent: { turnComplete: true } })
+    const updates = () => mock.sendClientContent.mock.calls.map(([u]) => u.turns[0].parts[0].text)
+    expect(updates().at(-1)).toContain('"verification":"verified"')
+    await receive({ serverContent: { interrupted: true } })
+    expect(updates()).toHaveLength(1)
+    vi.advanceTimersByTime(121000)
+    session.audio(Buffer.alloc(640))
+    session.audio(Buffer.alloc(640))
+    expect(updates()).toHaveLength(2)
+    expect(updates().at(-1)).toContain('"order":null')
+    expect(events.mock.calls.filter(([e]) => e.speaker === 'aria')).toHaveLength(1)
+    session.close()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('presents a verified lookup before provider audio finishes and speaks the result once', async () => {
+  const { session, events, input, request, receive } = await timingSession()
+  await input('Track ORD103 phone 1177', true)
+  await request()
+  const spoken = () =>
+    events.mock.calls.filter(([e]) => e.localVoice && e.text.includes('Processing'))
+  expect(spoken()).toHaveLength(1)
+  await receive({
+    serverContent: {
+      modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm', data: 'AAAA' } }] },
+      turnComplete: true,
+    },
+  })
+  expect(spoken()).toHaveLength(1)
+  expect(events.mock.calls.some(([e]) => Buffer.isBuffer(e))).toBe(false)
   session.close()
 })

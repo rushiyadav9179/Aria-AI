@@ -1,13 +1,17 @@
+import { setManagerCode } from '../src/access'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { App } from '../src/App'
 afterEach(() => {
+  setManagerCode()
+  vi.restoreAllMocks()
   cleanup()
   history.replaceState(null, '', '/')
   vi.unstubAllGlobals()
 })
 const healthy = () => Response.json({ ok: true, data: { service: 'aria-api', status: 'healthy' } })
-it('shows navigation and connection progress without fake calls', () => {
+it('shows unlocked navigation and connection progress without fake calls', () => {
+  setManagerCode('test-only-access')
   vi.stubGlobal(
     'fetch',
     vi.fn(() => new Promise(() => {})),
@@ -21,7 +25,7 @@ it('shows navigation and connection progress without fake calls', () => {
   expect(screen.getByLabelText(/Speed/)).toBeTruthy()
   expect(
     (screen.getByRole('button', { name: 'Reset demo data' }) as HTMLButtonElement).disabled,
-  ).toBe(true)
+  ).toBe(false)
   for (const name of ['Call History', 'Analytics']) {
     fireEvent.click(screen.getByRole('link', { name }))
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(name)
@@ -50,9 +54,9 @@ it('rejects a mismatched response even with HTTP 200', async () => {
 
 it.each([
   ['/', 'Talk to Aria'],
-  ['/manager', 'Voice settings'],
-  ['/manager/history', 'Call History'],
-  ['/manager/analytics', 'Analytics'],
+  ['/manager', 'Manager access'],
+  ['/manager/history', 'Manager access'],
+  ['/manager/analytics', 'Manager access'],
 ])('supports a direct load of %s', (path, title) => {
   vi.stubGlobal('fetch', () => new Promise(() => {}))
   history.replaceState(null, '', path!)
@@ -67,4 +71,33 @@ it('lists the public test orders with diagnostics closed and no manager controls
   expect(screen.getByText('1177')).toBeTruthy()
   expect(screen.getByText('Technical diagnostics').closest('details')?.open).toBe(false)
   expect(screen.queryByText('Save settings')).toBeNull()
+})
+
+it('checks manager access before loading settings and requires confirmation before reset', async () => {
+  history.replaceState(null, '', '/manager')
+  const api = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('health')) return healthy()
+    if (new Headers(init?.headers).get('Authorization') !== 'Bearer test-only-access')
+      return Response.json({ ok: false }, { status: 401 })
+    return Response.json({ ok: true })
+  })
+  vi.stubGlobal('fetch', api)
+  render(<App />)
+  expect(api.mock.calls.some(([url]) => url.includes('/settings'))).toBe(false)
+  const submit = (value: string) => {
+    fireEvent.change(screen.getByLabelText('Manager access code'), { target: { value } })
+    fireEvent.click(screen.getByText('Unlock'))
+  }
+  submit('wrong-code')
+  await screen.findByText('Check your manager access code.')
+  expect(screen.queryByText('Reset demo data')).toBeNull()
+  submit('test-only-access')
+  const reset = await screen.findByText('Reset demo data')
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+  fireEvent.click(reset)
+  expect(api.mock.calls.some(([url]) => url.endsWith('/reset'))).toBe(false)
+  confirm.mockReturnValue(true)
+  fireEvent.click(reset)
+  await screen.findByText('Six demo orders restored.')
+  expect(api.mock.calls.filter(([url]) => url.endsWith('/reset'))).toHaveLength(1)
 })

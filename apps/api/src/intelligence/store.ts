@@ -10,6 +10,7 @@ export type Result = {
   verified: boolean
   error?: string
   next?: string
+  candidate?: string
   status?: OrderStatus
   order?: string
   items?: { name: string; quantity: number; price_paise: number }[]
@@ -20,7 +21,7 @@ export type Result = {
 }
 export type Response = { result: Result; grant?: Grant; handoff?: Handoff }
 export type Operation =
-  | { kind: 'lookup'; pair: Pair; cancel: boolean }
+  | { kind: 'lookup'; pair: Pair; cancel: boolean; previous?: Grant }
   | { kind: 'cancel'; grant: Grant }
   | { kind: 'handoff'; reason: Handoff['reason']; grant?: Grant }
   | { kind: 'deny'; result: Result }
@@ -64,7 +65,7 @@ export async function perform(
     const order = grant
       ? await repo.orders.verified(grant.pair.order_id, grant.pair.phone_digits)
       : null
-    const identified = order && order.id === grant?.ref
+    const identified = order && order.id === grant?.ref && order.version === grant.version
     return {
       result: { outcome: 'handoff_recorded', verified: !!identified, simulated: true },
       handoff: {
@@ -77,6 +78,12 @@ export async function perform(
   const pair = op.kind === 'lookup' ? op.pair : op.grant.pair
   const order = await repo.orders.verified(pair.order_id, pair.phone_digits, op.kind === 'cancel')
   if (!order || (op.kind === 'cancel' && op.grant.ref !== order.id))
+    return { result: failure('verification_failed') }
+  if (
+    op.kind === 'lookup' &&
+    op.previous &&
+    (op.previous.ref !== order.id || op.previous.version !== order.version)
+  )
     return { result: failure('verification_failed') }
   const base = { verified: true, status: order.status, order: order.order_id }
   const grant = { pair, ref: order.id, version: order.version }

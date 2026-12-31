@@ -1,3 +1,5 @@
+import { allowedBrowser } from './access.js'
+import type { Config } from './env.js'
 import { Router } from 'express'
 import {
   defaults,
@@ -44,25 +46,16 @@ export class Settings {
     for (const listener of this.listeners) listener(v)
   }
 }
-const local = (host: string) => ['localhost', '127.0.0.1', '[::1]'].includes(host)
-export function localRouter(origin: string) {
+export function browserRouter(config: Pick<Config, 'WEB_ORIGIN' | 'PUBLIC_API_ORIGIN'>) {
   const router = Router()
   let until = 0,
     count = 0
   router.use((req, res, next) => {
     res.set('Cache-Control', 'no-store')
-    const remote = req.socket.remoteAddress
-    if (
-      !local(new URL(origin).hostname) ||
-      !local(req.hostname) ||
-      !['::1', '::ffff:127.0.0.1', '127.0.0.1'].includes(remote ?? '') ||
-      req.get('origin') !== origin ||
-      req.get('x-forwarded-for') ||
-      req.get('forwarded')
-    ) {
+    if (!allowedBrowser(req, config)) {
       res.status(403).json({
         ok: false,
-        error: { code: 'LOCAL_ONLY', message: 'Use the configured local demo.' },
+        error: { code: 'LOCAL_ONLY', message: 'Use the configured demo origin.' },
       })
       return
     }
@@ -81,8 +74,8 @@ export function localRouter(origin: string) {
   })
   return router
 }
-export function settingsRoutes(origin: string, settings: Settings) {
-  const router = localRouter(origin)
+export function settingsRoutes(settings: Settings) {
+  const router = Router()
   function route(action: 'get' | 'patch' | 'reset') {
     const path = action === 'reset' ? '/reset' : '/'
     router[action === 'reset' ? 'post' : action](path, async (req, res) => {

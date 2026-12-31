@@ -98,11 +98,15 @@ async function run() {
     })
     created = true
     stage = 'isolated settings persistence'
-    const config = parseEnv({})
+    const config = parseEnv({ MANAGER_ACCESS_CODE: 'test-only-access' })
     const log = (line: string) => console.info('API ms', JSON.parse(line).durationMs)
     const api = request(createApp(config, log, new Settings(settingsStore(schema))))
     const path = '/api/settings/voice'
-    const loaded = await api.get(path).set('Origin', config.WEB_ORIGIN).expect(200)
+    const loaded = await api
+      .get(path)
+      .set('Authorization', 'Bearer test-only-access')
+      .set('Origin', config.WEB_ORIGIN)
+      .expect(200)
     const changes = {
       voice: 'Aoede',
       speed: 0.7,
@@ -113,6 +117,7 @@ async function run() {
     } as const
     const updated = await api
       .patch(path)
+      .set('Authorization', 'Bearer test-only-access')
       .set('Origin', config.WEB_ORIGIN)
       .send({ changes, revision: loaded.body.data.revision })
       .expect(200)
@@ -310,6 +315,7 @@ async function run() {
     const get = (suffix: string) =>
       routes
         .get('/api/calls' + suffix)
+        .set('Authorization', 'Bearer test-only-access')
         .set('Origin', config.WEB_ORIGIN)
         .expect(200)
     stage = 'history list'
@@ -403,6 +409,66 @@ async function run() {
     assert.equal((await stats('all')).total, 6)
     assert.equal((await stats('today')).daily.length, 1)
     console.info('Isolated analytics passed.')
+    stage = 'isolated reset, lock exclusion and retained history'
+    const prefs = await settingsStore(schema).get()
+    const resetApi = request(
+      createApp(config, log, new Settings(settingsStore(schema)), history, stats, () =>
+        within((db) => seed(db, true)),
+      ),
+    )
+    const restore = () =>
+      resetApi
+        .post('/api/manager/reset')
+        .set('Authorization', 'Bearer test-only-access')
+        .set('Origin', config.WEB_ORIGIN)
+        .send({ confirm: true })
+    await within(async (db) => {
+      await db.query('SELECT 1 FROM orders LIMIT 1')
+      await restore().expect(409)
+    })
+    assert.equal((await lookup(new ToolSession(store))).result.status, 'Cancelled')
+    await restore().expect(200)
+    await within(async (db) => {
+      for (const [id, name, digits, item, value, payment, status, note] of samples) {
+        const row = await repositories(db).orders.verified(id, digits)
+        assert.ok(row)
+        assert.deepEqual(
+          [
+            row.customer_name,
+            row.total_paise,
+            row.payment,
+            row.status,
+            row.delivery_note,
+            row.cancelled_at,
+          ],
+          [name, value, payment, status, note, null],
+        )
+        assert.deepEqual(row.items, [{ name: item, quantity: 1, price_paise: value }])
+      }
+    })
+    assert.deepEqual(await settingsStore(schema).get(), prefs)
+    assert.deepEqual(await history.detail(other), data)
+    assert.equal((await history.detail(call))?.tools[1]?.outcome, 'cancelled')
+    assert.equal((await lookup(new ToolSession(store))).result.status, 'Processing')
+    const beforeReset = await prepare()
+    await restore().expect(200)
+    assert.equal((await cancel(beforeReset)).result.outcome, 'verification_incomplete')
+    assert.equal((await lookup(new ToolSession(store))).result.status, 'Processing')
+    stage = 'confirmed identifier verification'
+    for (const digits of ['1177', '9999']) {
+      const caller = new ToolSession(store)
+      caller.input('Track my order ORT103. My phone number digits are ' + digits, true)
+      caller.output('Did you mean ORD-103?')
+      caller.endTurn()
+      caller.input('Yes', true)
+      const checked = await caller.execute({
+        name: 'get_order_details',
+        args: { order_id, phone_digits: digits },
+      })
+      assert.equal(checked.result.verified, digits === '1177')
+      assert.equal(checked.result.status, digits === '1177' ? 'Processing' : undefined)
+    }
+    console.info('Reset, conflict, retention and confirmed identifier checks passed.')
   } finally {
     if (created) {
       await transaction(async (db) => {

@@ -1,3 +1,4 @@
+import { managerFetch } from './access'
 import { useEffect, useState } from 'react'
 import { Activity, Clock3, Headphones, Phone, RefreshCw, CheckCircle2 } from 'lucide-react'
 import { periods, analyticsSchema, type AnalyticsData, type RangeKey } from '@aria/shared'
@@ -170,7 +171,7 @@ export function Analytics({ api }: { api: string }) {
     set(undefined)
     async function load() {
       try {
-        const res = await fetch(api + '/api/analytics?range=' + range, {
+        const res = await managerFetch(api + '/api/analytics?range=' + range, {
           cache: 'no-store',
           signal: controller.signal,
         })

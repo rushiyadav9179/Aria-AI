@@ -1,3 +1,5 @@
+import { Access, DemoReset } from './ManagerAccess'
+import { managerCode, setManagerCode } from './access'
 import { ManagerPanel } from './voice/ManagerPanel'
 import { useVoice } from './voice/useVoice'
 import { ArrowUpRight, ArrowLeft, SlidersHorizontal, PhoneOff, MicOff, Mic } from 'lucide-react'
@@ -79,7 +81,8 @@ function Connection() {
 
 export function App() {
   const [{ page, record }, setLocation] = useState(locationState)
-  const manager = useVoice(api)
+  const [unlocked, unlock] = useState(() => !!managerCode())
+  const manager = useVoice(api, unlocked)
   const v = manager.view
   const busy = v.connection === 'connecting' || v.connection === 'connected'
   useEffect(() => {
@@ -169,6 +172,19 @@ export function App() {
               <p className="mt-6 hidden text-xs leading-5 text-stone-600 lg:block">
                 Local demo · Settings and records are shared.
               </p>
+              {unlocked && (
+                <button
+                  className="mt-4 text-sm underline disabled:opacity-50"
+                  disabled={busy}
+                  title={busy ? 'End the call before locking' : undefined}
+                  onClick={() => {
+                    setManagerCode()
+                    window.location.reload()
+                  }}
+                >
+                  Lock manager
+                </button>
+              )}
             </aside>
             <div className="min-w-0">
               {busy && (
@@ -201,16 +217,12 @@ export function App() {
                   {v.error}
                 </p>
               )}
-              {page === pages[0] ? (
+              {!unlocked ? (
+                <Access api={api} unlock={() => unlock(true)} />
+              ) : page === pages[0] ? (
                 <>
                   <ManagerPanel manager={manager} busy={busy} />
-                  <section className="demo-reset">
-                    <div>
-                      <h2 className="font-semibold">Demo orders</h2>
-                      <p>Order reset is unavailable until Phase 10.</p>
-                    </div>
-                    <button disabled>Reset demo data</button>
-                  </section>
+                  <DemoReset api={api} busy={busy} />
                 </>
               ) : page === pages[1] ? (
                 <CallHistory key={record} api={api} initial={record} />

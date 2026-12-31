@@ -86,15 +86,40 @@ export const patchVoice = resetVoice.extend({
 })
 export const frameBytes = 640
 export const voicePath = '/ws/voice'
+const accessCode = z.string().min(8).max(128).optional()
+const exactOrder = z.string().regex(/^ORD-[0-9]{3,12}$/)
+const assistance = z.discriminatedUnion('action', [
+  z.strictObject({
+    action: z.literal('verify'),
+    intent: z.enum(['track', 'cancel']),
+    order: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .transform((v) => v.replace(/^ORD[ ]?(?=\d)/, 'ORD-'))
+      .pipe(exactOrder),
+    digits: z.string().regex(/^[0-9]{4}$/),
+  }),
+  z.strictObject({ action: z.literal('human') }),
+  z.strictObject({
+    action: z.enum(['decision', 'identifier']),
+    token: z.uuid(),
+    order: exactOrder,
+    confirm: z.boolean(),
+  }),
+])
+export type Assistance = z.infer<typeof assistance>
 export const controlSchema = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('start'),
     voice: voiceSettingsSchema.shape.voice,
     tone: toneSchema,
     preview: z.boolean(),
+    accessCode,
     language: voiceSettingsSchema.shape.language.optional(),
   }),
-  z.strictObject({ type: z.literal('tone'), tone: toneSchema }),
+  z.strictObject({ type: z.literal('assist'), request: assistance }),
+  z.strictObject({ type: z.literal('tone'), tone: toneSchema, accessCode }),
   z.strictObject({ type: z.literal('endpoint'), frame: z.number().int().positive() }),
   z.strictObject({ type: z.literal('inactivity'), language: languageSchema, closing: z.boolean() }),
   z.strictObject({
@@ -140,6 +165,8 @@ export type Handoff = z.infer<typeof handoffSchema>
 export type ToolName = z.infer<typeof toolNames>
 export type ToolOutcome = z.infer<typeof toolOutcomes>
 export const eventSchema = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.enum(['challenge', 'identifier']), order: exactOrder, token: z.uuid() }),
+  z.strictObject({ type: z.literal('feedback'), message: z.string().max(200) }),
   z.strictObject({
     type: z.literal('settings'),
     revision,
@@ -158,6 +185,7 @@ export const eventSchema = z.discriminatedUnion('type', [
     speaker: z.enum(['customer', 'aria']),
     text: z.string(),
     partial: z.boolean(),
+    localVoice: languageSchema.optional(),
   }),
   z.object({ type: z.literal('first'), provider: metricsSchema.shape.provider }),
   z.object({

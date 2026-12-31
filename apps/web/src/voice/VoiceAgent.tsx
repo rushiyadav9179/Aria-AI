@@ -39,6 +39,7 @@ export function VoiceAgent({
   openManager: MouseEventHandler<HTMLAnchorElement>
 }) {
   const { view: v, settings, start, end, mute, meter } = manager
+  const spelling = v.challenge?.action === 'identifier'
   const connected = v.connection === 'connected'
   const transcript = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -189,6 +190,107 @@ export function VoiceAgent({
           </label>
         </div>
       </div>
+      {connected && !v.preview && (
+        <div className="mt-4 text-sm">
+          {v.feedback && (
+            <p role="status" className="mb-2">
+              {v.feedback}
+            </p>
+          )}
+          {v.challenge && (
+            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-stone-300 p-3">
+              <strong>
+                {spelling ? 'Did you mean' : 'Cancel'} {v.challenge.order}?
+              </strong>
+              <button
+                className={
+                  'rounded-full px-4 py-3 text-white ' + (spelling ? 'bg-teal-800' : 'bg-red-800')
+                }
+                onClick={() => manager.assist({ ...v.challenge!, confirm: true })}
+              >
+                {spelling ? 'Yes, that’s my order' : 'Yes, cancel this order'}
+              </button>
+              <button
+                className="p-3 underline"
+                onClick={() => manager.assist({ ...v.challenge!, confirm: false })}
+              >
+                {spelling ? 'No, different ID' : 'No, keep it'}
+              </button>
+            </div>
+          )}
+          <details className="mt-2">
+            <summary className="cursor-pointer py-2 font-medium">
+              Trouble speaking? Type order details or request a person
+            </summary>
+            <form
+              autoComplete="off"
+              className="flex flex-wrap items-end gap-3 py-3"
+              onSubmit={(e) => {
+                e.preventDefault()
+                const form = e.currentTarget
+                const data = new FormData(form)
+                manager.assist({
+                  action: 'verify',
+                  intent: data.get('intent') === 'cancel' ? 'cancel' : 'track',
+                  order: String(data.get('order'))
+                    .trim()
+                    .toUpperCase()
+                    .replace(/^ORD ?(?=\d)/, 'ORD-'),
+                  digits: String(data.get('digits')),
+                })
+                form.reset()
+              }}
+            >
+              <label>
+                Request
+                <select
+                  name="intent"
+                  className="mt-1 block rounded-lg border border-stone-300 bg-white p-2"
+                >
+                  <option value="track">Track order</option>
+                  <option value="cancel">Request cancellation</option>
+                </select>
+              </label>
+              <label>
+                Order ID
+                <input
+                  required
+                  name="order"
+                  maxLength={16}
+                  pattern="[Oo][Rr][Dd][ \-]?[0-9]{3,12}"
+                  title="Use ORD103 or ORD-103."
+                  placeholder="ORD103 or ORD-103"
+                  className="mt-1 block w-40 rounded-lg border border-stone-300 bg-white p-2"
+                />
+              </label>
+              <label>
+                Last four phone digits
+                <input
+                  required
+                  name="digits"
+                  autoComplete="off"
+                  type="password"
+                  inputMode="numeric"
+                  pattern="[0-9]{4}"
+                  maxLength={4}
+                  className="mt-1 block w-40 rounded-lg border border-stone-300 bg-white p-2"
+                />
+              </label>
+              <button className="rounded-full bg-teal-800 px-5 py-3 text-white">
+                Verify details
+              </button>
+              <button
+                type="button"
+                className="p-3 underline"
+                onClick={() => manager.assist({ action: 'human' })}
+              >
+                Request a person
+              </button>
+            </form>
+            <p>Use demo details only. Verification never cancels an order by itself.</p>
+          </details>
+        </div>
+      )}
       {v.order && (
         <p
           role="status"

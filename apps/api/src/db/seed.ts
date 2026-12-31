@@ -113,9 +113,33 @@ const legacy = [
     [['demo-p1', 'Cloud Cleanser', 2, 29900, 29900]],
   ],
 ]
-export async function seed(db: PoolClient) {
-  await db.query('SELECT pg_advisory_xact_lock(87231401)')
-  await db.query('LOCK TABLE orders, customers, products, order_items IN SHARE ROW EXCLUSIVE MODE')
+export async function seed(db: PoolClient, reset = false) {
+  if (reset) {
+    // Refuse to wait behind a lookup, cancellation or another reset. PostgreSQL
+    // retains these locks through COMMIT, including the tool audit write.
+    await db.query(
+      'LOCK TABLE orders, customers, products, order_items IN ACCESS EXCLUSIVE MODE NOWAIT',
+    )
+    const conflict = await db.query(
+      `
+      SELECT 1 FROM orders o LEFT JOIN order_items i ON i.order_ref=o.id
+      WHERE (o.order_id=ANY($1) AND NOT o.assessment_fixture)
+        OR (o.customer_id=ANY($2) AND o.customer_id <> 'assessment-c-' || o.order_id)
+        OR (i.product_id=ANY($3) AND i.product_id <> 'assessment-p-' || o.order_id)
+      LIMIT 1`,
+      [
+        samples.map(([id]) => id),
+        samples.map(([id]) => 'assessment-c-' + id),
+        samples.map(([id]) => 'assessment-p-' + id),
+      ],
+    )
+    if (conflict.rowCount) throw new MigrationError('Fixture conflict.')
+  } else {
+    await db.query('SELECT pg_advisory_xact_lock(87231401)')
+    await db.query(
+      'LOCK TABLE orders, customers, products, order_items IN SHARE ROW EXCLUSIVE MODE',
+    )
+  }
   const { rows } = await db.query<{
     order_id: string
     assessment_fixture: boolean
@@ -135,9 +159,10 @@ export async function seed(db: PoolClient) {
   const counts = { customers: 0, products: 0, orders: 0, items: 0, settings: 0 }
   for (const [id, name, suffix, item, value, payment, status, note] of samples) {
     const existing = rows.find((r) => r.order_id === id)
-    if (existing?.assessment_fixture) continue
+    if (existing?.assessment_fixture && !reset) continue
     if (
       existing &&
+      !existing.assessment_fixture &&
       !legacy.some((row) => JSON.stringify(row) === JSON.stringify(existing.snapshot))
     )
       throw new MigrationError(
@@ -145,11 +170,19 @@ export async function seed(db: PoolClient) {
       )
     const customer = 'assessment-c-' + id,
       product = 'assessment-p-' + id
-    const inserted = await db.query(
-      `WITH c AS (INSERT INTO customers(id,name,phone_last4) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING id)
+    const inserted = reset
+      ? await db.query(
+          `WITH c AS (INSERT INTO customers(id,name,phone_last4) VALUES($1,$2,$3)
+      ON CONFLICT(id) DO UPDATE SET name=excluded.name, phone_last4=excluded.phone_last4)
+      INSERT INTO products(id,name,description,price_paise) VALUES($4,$5,'',$6)
+      ON CONFLICT(id) DO UPDATE SET name=excluded.name,description='',price_paise=excluded.price_paise RETURNING id`,
+          [customer, name, suffix, product, item, value],
+        )
+      : await db.query(
+          `WITH c AS (INSERT INTO customers(id,name,phone_last4) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING id)
  INSERT INTO products(id,name,description,price_paise) SELECT $4,$5,'',$6 FROM c ON CONFLICT DO NOTHING RETURNING id`,
-      [customer, name, suffix, product, item, value],
-    )
+          [customer, name, suffix, product, item, value],
+        )
     if (!inserted.rowCount) throw new MigrationError('Fixture key conflict. No changes applied.')
     counts.customers++
     counts.products++
@@ -175,6 +208,7 @@ export async function seed(db: PoolClient) {
     )
     counts.items++
   }
+  if (reset) return counts
   const settings = await db.query(
     `INSERT INTO voice_settings(voice,speed,tone,language,response_length)
  VALUES($1,$2,$3,$4,$5) ON CONFLICT(singleton) DO NOTHING`,

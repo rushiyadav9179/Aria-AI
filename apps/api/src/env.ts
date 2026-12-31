@@ -44,9 +44,14 @@ export function databaseUrl(value: string | undefined) {
 }
 
 const environment = z.object({
+  MANAGER_ACCESS_CODE: z
+    .string()
+    .regex(/^[!-~]{8,128}$/)
+    .optional(),
   DATABASE_URL: z.string().trim().optional(),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+  PUBLIC_API_ORIGIN: origin.optional(),
   WEB_ORIGIN: origin.default('http://127.0.0.1:5173'),
   VOICE_MAX_CONNECTIONS: z.coerce.number().int().min(1).max(100).default(4),
   VOICE_MAX_MESSAGE_BYTES: z.coerce.number().int().min(640).max(65536).default(4096),
@@ -59,12 +64,23 @@ const environment = z.object({
 })
 export type Config = z.infer<typeof environment>
 export function parseEnv(source: NodeJS.ProcessEnv): Config {
-  const result = environment.safeParse(source)
+  const result = environment.safeParse({
+    ...source,
+    MANAGER_ACCESS_CODE: source.MANAGER_ACCESS_CODE || undefined,
+  })
   if (!result.success)
     throw new Error(
       'Invalid environment variables ' +
         result.error.issues.map((issue) => issue.path.join('.')).join(', '),
     )
+  if (
+    result.data.PUBLIC_API_ORIGIN &&
+    (result.data.NODE_ENV !== 'production' ||
+      !result.data.PUBLIC_API_ORIGIN.startsWith('https://') ||
+      !result.data.WEB_ORIGIN.startsWith('https://') ||
+      !result.data.MANAGER_ACCESS_CODE)
+  )
+    throw new Error('Hosted mode requires production, HTTPS origins and a manager code')
   return result.data
 }
 export function loadConfig() {

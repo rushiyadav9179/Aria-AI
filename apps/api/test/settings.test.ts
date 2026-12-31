@@ -4,7 +4,7 @@ import { defaults, voiceReply, type SavedVoice, type VoiceSettings } from '@aria
 import { createApp } from '../src/app.js'
 import { Settings } from '../src/settings.js'
 import { parseEnv } from '../src/env.js'
-const config = parseEnv({})
+const config = parseEnv({ MANAGER_ACCESS_CODE: 'test-only-access' })
 const url = '/api/settings/voice'
 function setup() {
   let row: SavedVoice = { ...defaults, revision: '1' }
@@ -21,9 +21,14 @@ function setup() {
   bus.subscribe(listener)
   const log = vi.fn()
   const app = request(createApp(config, log, bus))
-  const get = () => app.get(url).set('Origin', config.WEB_ORIGIN)
+  const get = () =>
+    app.get(url).set('Authorization', 'Bearer test-only-access').set('Origin', config.WEB_ORIGIN)
   const patch = (changes: object, revision = '1') =>
-    app.patch(url).set('Origin', config.WEB_ORIGIN).send({ changes, revision })
+    app
+      .patch(url)
+      .set('Authorization', 'Bearer test-only-access')
+      .set('Origin', config.WEB_ORIGIN)
+      .send({ changes, revision })
   return { store, listener, log, app, get, patch }
 }
 it('loads, partially updates, persists, rejects stale revisions and resets only preferences', async () => {
@@ -41,6 +46,7 @@ it('loads, partially updates, persists, rejects stale revisions and resets only 
     (
       await app
         .post(url + '/reset')
+        .set('Authorization', 'Bearer test-only-access')
         .set('Origin', config.WEB_ORIGIN)
         .send({ revision: '2' })
         .expect(200)
@@ -65,9 +71,15 @@ it.each([
 })
 it('rejects bad origins, unknown properties, invalid values and missing revisions', async () => {
   const { app, patch, store } = setup()
-  await app.patch(url).set('Origin', 'https://other.example').send({}).expect(403)
   await app
     .patch(url)
+    .set('Authorization', 'Bearer test-only-access')
+    .set('Origin', 'https://other.example')
+    .send({})
+    .expect(403)
+  await app
+    .patch(url)
+    .set('Authorization', 'Bearer test-only-access')
     .set('Origin', config.WEB_ORIGIN)
     .send({ changes: { speed: 1 } })
     .expect(400)

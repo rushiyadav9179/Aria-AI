@@ -2,8 +2,17 @@ import { randomUUID } from 'node:crypto'
 import { toolNames, handoffReasons, type Handoff } from '@aria/shared'
 import { Type, type FunctionDeclaration, type FunctionCall } from '@google/genai'
 import { z } from 'zod'
-import { Verification, cancellationPrerequisites, lookupName } from './tools.js'
-import { normalizeId, normalizeArguments } from './evidence.js'
+import {
+  Verification,
+  requestFields,
+  confirmationMs,
+  idleMs,
+  asksForItems,
+  policyQuestion,
+  cancellationPrerequisites,
+  lookupName,
+} from './tools.js'
+import { mentionsCredentials, classifyIntent, normalizeId, normalizeArguments } from './evidence.js'
 import {
   failure,
   postgresStore,
@@ -64,13 +73,18 @@ const guidance: Partial<Record<NonNullable<Verification['reason']>, string>> = {
 function escalation(text: string): Handoff['reason'] | undefined {
   if (
     !text ||
-    /ignore|system prompt|pretend|fabricate|tool result|\b(?:not|never|don't|dont|no)\b|नहीं/i.test(
+    /ignore|system prompt|pretend|fabricate|tool result|are you (?:a )?human|don’t|नही|मत |\b(?:not|never|don't|dont|no|nahi|nahin)\b|नहीं/i.test(
       text,
     )
   )
     return
-  if (/damaged|broken|defective|leaking|टूट|खराब|टूटा|kharab|toota/i.test(text)) return 'damaged'
-  if (/\b(human|person|representative|agent|insaan)\b|इंसान|प्रतिनिधि|एजेंट/i.test(text))
+  if (/damaged|broken|defective|leaking|टूट|खराब|टूटा|kharab|toot(?:a)?\b/i.test(text))
+    return 'damaged'
+  if (
+    /\b(human|person|representative|agent|insaan|supervisor|support executive|customer care|customer support|customer service|executive|insan|operator|speak (?:to|with) someone|talk (?:to|with) someone)\b|इंसान|इन्सान|कस्टमर सपोर्ट|एजेन्ट|एग्जीक्यूटिव|प्रतिनिधि|एजेंट|कस्टमर केयर|ह्यूमन/i.test(
+      text,
+    )
+  )
     return 'requested'
   if (
     /refund|exchange|warranty|international|subscription|loyalty|रिफंड|एक्सचेंज/i.test(text) ||
@@ -84,18 +98,27 @@ function escalation(text: string): Handoff['reason'] | undefined {
 function readback(text: string, id: string) {
   const value = text
     .trim()
+    .replace(/\s+/g, ' ')
     .toLowerCase()
+    .replace(/^(?:okay|sure|ठीक है|जी|theek hai)[,.!।]?\s+/u, '')
     .replace(/[?।.!]+$/u, '')
     .trim()
   const match =
-    /^should i cancel (?:order )?(.+)$/u.exec(value) ??
-    /^क्या मैं (?:ऑर्डर )?(.+) रद्द कर दूँ$/u.exec(value) ??
-    /^kya main (.+) cancel kar doon$/u.exec(value)
+    /^(?:should i|shall i|do you want me to|would you like me to) cancel (?:your )?(?:order )?(?:(?:number|id) )?(.+)$/u.exec(
+      value,
+    ) ??
+    /^क्या मैं (?:आपका )?(?:ऑर्डर )?(.+) (?:रद्द|कैंसल|कैंसिल) कर (?:दूँ|दूं)$/u.exec(value) ??
+    /^kya (?:main|mai) (?:order )?(.+) cancel kar (?:doon|du|dun)$/u.exec(value)
   return !!match && normalizeId(match[1]!) === id
 }
-const yes = /^(?:yes|yes please|yes cancel it|हाँ|हां|हाँ कर दो|haan|haan ji)[.!।]*$/iu
+const yes =
+  /^(?:yes|yes,? please|yes,? (?:go ahead|i confirm|cancel)|yes,? (?:please )?cancel (?:it|the order)|हाँ|हां|(?:हाँ|हां|जी हाँ|जी हां),? (?:रद्द |कैंसल )?कर दो|जी हाँ|जी हां|haan|haan ji|haan,? cancel kar do)[.!।]*$/iu
 
+const maxGrantMs = 300_000
+export const declines =
+  /^(?:no(?:,? (?:thanks|thank you|keep it|do not cancel|don['’]t cancel(?: it)?))?|nope|nahi|nahin|नहीं|नही|मत करो|नहीं,? रहने दो)[.!।]*$/iu
 export class ToolSession {
+  private intent = 'unknown'
   private readonly session = randomUUID()
   private readonly seen = new Set<string>()
   private revision = 0
@@ -105,7 +128,10 @@ export class ToolSession {
   private verified?: {
     grant: Grant
     until: number
+    absolute: number
+    consentUntil?: number
     stage: 'lookup' | 'challenge' | 'armed'
+    cancel: boolean
     status?: string
     readBackOrder?: string
   }
@@ -121,37 +147,162 @@ export class ToolSession {
     if (this.verified?.stage === 'challenge') this.verified = undefined
     this.evidence.input(text, finished)
   }
+  private observeIntent() {
+    const text = this.evidence.transcript
+    if (!text) return
+    const requested = escalation(text)
+    const intent = classifyIntent(text)
+    if (requested === 'requested' || requested === 'damaged') this.intent = 'handoff'
+    else if (asksForItems(text)) this.intent = 'products'
+    else if (policyQuestion(text)) this.intent = 'policy'
+    else if (intent === 'tracking' || intent === 'cancellation') this.intent = intent
+    else if (this.evidence.proposal && this.intent !== 'products')
+      this.intent = this.evidence.wantsCancellation ? 'cancellation' : 'tracking'
+  }
+  get nextExpiry() {
+    const proof = this.activeGrant()
+    return Math.min(
+      proof?.until ?? Infinity,
+      proof?.stage === 'armed' ? (proof.consentUntil ?? Infinity) : Infinity,
+      this.evidence.suggestionExpiry,
+    )
+  }
+  get context() {
+    const proof = this.activeGrant()
+    return {
+      intent: this.intent,
+      verification: proof
+        ? 'verified'
+        : this.evidence.state === 'verification_failed'
+          ? 'failed'
+          : 'unverified',
+      order: proof?.grant.pair.order_id ?? null,
+      candidate: this.evidence.suggestion,
+      pending: this.evidence.suggestion
+        ? 'identifier'
+        : proof?.stage === 'armed'
+          ? 'cancellation'
+          : null,
+    }
+  }
+  private activeGrant() {
+    const proof = this.verified
+    const now = performance.now()
+    if (!proof) return
+    if (now >= proof.until) {
+      this.verified = undefined
+      return
+    }
+    if (proof.stage === 'armed' && now >= (proof.consentUntil ?? 0)) {
+      proof.stage = 'lookup'
+      proof.readBackOrder = undefined
+    }
+    return proof
+  }
+  private current() {
+    const proof = this.activeGrant()
+    if (!proof) return
+    if (this.evidence.unfinished) {
+      this.verified = undefined
+      return
+    }
+    const text = this.evidence.transcript
+    const part = requestFields(text)
+    const { order_id } = proof.grant.pair
+    if (
+      part?.ambiguous ||
+      (part?.order && part.order !== order_id) ||
+      part?.digits ||
+      (!part && mentionsCredentials(text))
+    ) {
+      if (part && !part.ambiguous && (part.order || part.digits))
+        this.evidence.retryOrder(part.order ?? order_id, proof.cancel)
+      this.verified = undefined
+      return
+    }
+    return proof
+  }
+  private followUp() {
+    const proof = this.current()
+    const text = this.evidence.transcript
+    if (!proof || !requestFields(text)?.tracking) return
+    return { proof, cancel: classifyIntent(text) === 'cancellation' }
+  }
+  // Explicit partials cannot provide evidence. Writes still require a final affirmative.
+  action(): FunctionCall | undefined {
+    if (!this.evidence.hasText) return
+    const proof = this.current()
+    const text = this.evidence.transcript
+    const reason = escalation(text)
+    if (reason === 'requested' || reason === 'damaged')
+      return { name: 'transfer_to_human', args: { reason } }
+    if (this.evidence.isFinal && proof?.stage === 'armed' && yes.test(text))
+      return { name: 'cancel_order', args: { order_id: proof.grant.pair.order_id } }
+    const args = this.followUp()?.proof.grant.pair ?? this.evidence.pair
+    if (args) return { name: lookupName, args }
+  }
   output(text: string) {
-    if (this.verified?.stage === 'challenge')
-      this.readbackText = (this.readbackText + text).slice(0, 512)
+    this.readbackText = (this.readbackText + text).slice(0, 513)
   }
   endTurn() {
-    const proof = this.verified
+    this.observeIntent()
+    if (this.readbackText.length > 512) this.readbackText = ''
+    const proof = this.current()
+    if (proof && this.evidence.transcript)
+      proof.until = Math.min(proof.absolute, performance.now() + idleMs)
     if (proof?.stage === 'challenge') {
+      proof.consentUntil = performance.now() + confirmationMs
       if (readback(this.readbackText, proof.grant.pair.order_id)) {
         proof.stage = 'armed'
         proof.readBackOrder = proof.grant.pair.order_id
-      } else this.verified = undefined
-    } else if (proof?.stage === 'armed' || this.evidence.transcript) this.verified = undefined
+        this.trace?.('cancellation readback matched')
+      } else {
+        this.trace?.('cancellation readback missing or mismatched')
+        this.verified = undefined
+      }
+    } else if (proof?.stage === 'armed' && this.evidence.transcript) {
+      proof.stage = 'lookup'
+      if (declines.test(this.evidence.transcript)) this.intent = 'tracking'
+      proof.cancel = false
+      proof.readBackOrder = undefined
+    }
+    this.evidence.endTurn(this.readbackText)
     this.readbackText = ''
-    this.evidence.endTurn()
+  }
+  interrupt() {
+    // Drop unfinished evidence and any consent. A completed lookup survives ordinary barge-in.
+    const proof = this.current()
+    const intent = this.intent
+    this.reset()
+    this.intent = intent
+    if (proof?.stage === 'lookup') this.verified = proof
   }
   reset() {
+    this.intent = 'unknown'
     this.revision++
     this.verified = undefined
     this.readbackText = ''
     this.evidence.reset()
   }
+  get awaitingConsent() {
+    const proof = this.activeGrant()
+    return proof?.stage === 'armed' ? proof.readBackOrder : undefined
+  }
+  get running() {
+    return this.busy
+  }
   ready(name?: string) {
-    return name === lookupName ? this.evidence.finalized : this.evidence.isFinal
+    return name === lookupName
+      ? this.evidence.finalized || (this.evidence.isFinal && !!this.action())
+      : this.evidence.isFinal
   }
   private plan(call: FunctionCall, blocked: boolean): Operation {
     const deny = (result: ReturnType<typeof failure>): Operation => ({ kind: 'deny', result })
     const invalid = () => deny(failure('invalid_arguments'))
-    const proof = this.verified
-    this.verified = undefined
-    const valid = proof && performance.now() < proof.until ? proof : undefined
+    this.observeIntent()
+    const valid = this.current()
     if (blocked || !toolNames.safeParse(call.name).success) {
+      this.verified = undefined
       this.evidence.reset()
       return blocked && call.name === lookupName
         ? deny(failure('verification_incomplete', 'repeat_request'))
@@ -159,7 +310,32 @@ export class ToolSession {
     }
     if (call.name === lookupName) {
       const fields = pairSchema.safeParse(call.args)
+      const follow = this.followUp()
+      if (follow) {
+        const { grant } = follow.proof
+        const supplied =
+          fields.success && normalizeArguments(fields.data.order_id, fields.data.phone_digits)
+        this.evidence.reset()
+        if (
+          !supplied ||
+          supplied.order_id !== grant.pair.order_id ||
+          supplied.phone_digits !== grant.pair.phone_digits
+        ) {
+          this.verified = undefined
+          return deny(failure('verification_failed'))
+        }
+        return { kind: 'lookup', pair: grant.pair, cancel: follow.cancel, previous: grant }
+      }
+      if (valid && !this.evidence.pair) {
+        return deny(failure('verification_incomplete', 'await_request'))
+      }
+      this.verified = undefined
       const pair = this.evidence.authorize(call.name, call.args)
+      if (this.evidence.suggestion)
+        return deny({
+          ...failure('verification_incomplete', 'confirm_identifier'),
+          candidate: this.evidence.suggestion,
+        })
       if (!fields.success || !normalizeArguments(fields.data.order_id, fields.data.phone_digits))
         return invalid()
       if (!pair) {
@@ -177,8 +353,15 @@ export class ToolSession {
     }
     const text = this.evidence.transcript
     const final = this.evidence.isFinal
+    this.verified = undefined
     this.evidence.reset()
     if (call.name === 'cancel_order') {
+      this.trace?.(
+        'consent · ' +
+          (valid?.stage === 'armed' ? 'armed' : 'no challenge') +
+          ' · ' +
+          (!final ? 'not final' : yes.test(text) ? 'explicit' : 'not affirmative'),
+      )
       const parsed = cancelSchema.safeParse(call.args)
       const id = parsed.success && normalizeId(parsed.data.order_id)
       if (!id) return invalid()
@@ -200,12 +383,18 @@ export class ToolSession {
     const parsed = handoffSchema.safeParse(call.args)
     if (!parsed.success) return invalid()
     if (this.transferred) return deny(failure('duplicate'))
+    this.trace?.(
+      'handoff evidence · ' +
+        (escalation(text) ?? 'unclear') +
+        ' · requested ' +
+        parsed.data.reason,
+    )
     if (escalation(text) !== parsed.data.reason)
       return deny(failure('verification_incomplete', 'clarify_intent'))
     // Never attach a previous identity to a new or conflicting order reference.
     const attach =
       valid?.stage === 'lookup' &&
-      /^(?:(?:please )?(?:i (?:want|need) |connect me (?:to|with) |let me speak to )?(?:a |an )?(?:human|agent|person|representative)(?: please)?|my (?:order|item|bottle|product) (?:is|arrived|was) (?:broken|damaged|defective)|मुझे इंसान से बात करनी है)[.!।]*$/iu.test(
+      /^(?:(?:please )?(?:i (?:want|need) |connect me (?:to|with) |let me speak to )?(?:a |an )?(?:human|agent|person|representative)(?: please)?|my (?:order|item|bottle|product) (?:is|arrived|was) (?:broken|damaged|defective)|मुझे (?:इंसान|एजेंट) से बात करनी है|mujhe (?:insaan|agent|human) se baat karni hai|मेरी बोतल टूट गई है|meri bottle toot gayi hai)[.!।]*$/iu.test(
         text,
       )
     return { kind: 'handoff', reason: parsed.data.reason, grant: attach ? valid.grant : undefined }
@@ -262,11 +451,19 @@ export class ToolSession {
       if (!active()) return fallback('interrupted')
       const { grant, result } = execution
       if (operation.kind === 'lookup') this.evidence.complete(result.verified)
-      if (grant)
+      const now = performance.now()
+      const absolute =
+        operation.kind === 'lookup' && operation.previous
+          ? (this.verified?.absolute ?? now)
+          : now + maxGrantMs
+      if (operation.kind === 'lookup') this.verified = undefined
+      if (grant && result.verified && operation.kind === 'lookup')
         this.verified = {
+          cancel: operation.cancel,
           grant,
           status: result.status,
-          until: performance.now() + 30000,
+          absolute,
+          until: Math.min(absolute, now + idleMs),
           stage: result.outcome === 'confirmation_required' ? 'challenge' : 'lookup',
         }
       if (result.outcome === 'handoff_recorded') this.transferred = true

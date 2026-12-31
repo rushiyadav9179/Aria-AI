@@ -49,3 +49,79 @@ describe('API', () => {
     expect(() => parseEnv(bad)).toThrow(/Invalid environment/)
   })
 })
+
+it('fails closed without configuration and limits repeated access failures', async () => {
+  const url = '/api/manager/access'
+  await request(createApp(config, () => {}))
+    .get(url)
+    .set('Origin', config.WEB_ORIGIN)
+    .expect(503)
+  const api = request(createApp({ ...config, MANAGER_ACCESS_CODE: 'test-only-access' }, () => {}))
+  for (const path of [
+    '/api/calls',
+    '/api/analytics',
+    '/api/settings/voice',
+    url,
+    url,
+    url,
+    url,
+    url,
+  ])
+    await api
+      .get(path)
+      .set('Origin', config.WEB_ORIGIN)
+      .set('Authorization', 'Bearer incorrect')
+      .expect(401)
+  await api.get(url).set('Origin', config.WEB_ORIGIN).expect(429)
+})
+it('requires access, local origin and explicit confirmation for reset and sanitizes conflicts', async () => {
+  let count = 0
+  const api = request(
+    createApp(
+      { ...config, MANAGER_ACCESS_CODE: 'test-only-access' },
+      () => {},
+      undefined,
+      undefined,
+      undefined,
+      async () => {
+        count++
+        if (count === 2) throw { code: '55P03' }
+        if (count === 3) throw Error('private')
+      },
+    ),
+  )
+  const reset = () => api.post('/api/manager/reset').set('Origin', config.WEB_ORIGIN)
+  const allowed = () => reset().set('Authorization', 'Bearer test-only-access')
+  await reset().send({ confirm: true }).expect(401)
+  await allowed().set('Origin', 'https://bad.example').send({ confirm: true }).expect(403)
+  await allowed().send({ confirm: false }).expect(400)
+  await allowed().send({ confirm: true, all: true }).expect(400)
+  expect(count).toBe(0)
+  await allowed().send({ confirm: true }).expect(200)
+  await allowed().send({ confirm: true }).expect(409)
+  expect((await allowed().send({ confirm: true }).expect(503)).text).not.toContain('private')
+})
+
+it('checks the configured public host, browser origin and manager credential behind a proxy', async () => {
+  const cfg = parseEnv({
+    NODE_ENV: 'production',
+    PUBLIC_API_ORIGIN: 'https://api.example.org',
+    WEB_ORIGIN: 'https://demo.example.org',
+    MANAGER_ACCESS_CODE: 'test-only-access',
+  })
+  const api = request(createApp(cfg, () => {}))
+  const check = () =>
+    api
+      .get('/api/manager/access')
+      .set('Host', 'api.example.org')
+      .set('Origin', cfg.WEB_ORIGIN)
+      .set('X-Forwarded-For', '192.0.2.1')
+  await check().expect(401)
+  await check().set('Authorization', 'Bearer test-only-access').expect(200)
+  await check().set('Origin', 'https://wrong.example.org').expect(403)
+  await check()
+    .set('Host', 'wrong.example.org')
+    .set('X-Forwarded-Host', 'api.example.org')
+    .expect(403)
+  expect(() => parseEnv({ PUBLIC_API_ORIGIN: 'http://api.example.org' })).toThrow()
+})

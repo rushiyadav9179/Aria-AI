@@ -11,7 +11,7 @@ import {
 import { z } from 'zod'
 import type { PoolClient } from 'pg'
 import { transaction } from './db/pool.js'
-import { localRouter } from './settings.js'
+import { Router } from 'express'
 import { analyze, redact } from './analysis.js'
 
 const fields = `c.id,c.session_id AS session,c.started_at AS start,c.ended_at AS "end",
@@ -158,8 +158,8 @@ export function historyStore(schema = 'aria') {
   }
 }
 export type HistoryStore = ReturnType<typeof historyStore>
-export function historyRoutes(origin: string, store: HistoryStore) {
-  const router = localRouter(origin)
+export function historyRoutes(store: HistoryStore) {
+  const router = Router()
   router.get(['/', '/:id'], async (req, res) => {
     const id = req.params.id
     const query = historyQuery.safeParse(req.query)

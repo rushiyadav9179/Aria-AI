@@ -1,3 +1,4 @@
+import { managerFetch } from '../access'
 import { useEffect, useRef, useState } from 'react'
 import {
   defaults,
@@ -5,11 +6,12 @@ import {
   voiceReply,
   apiErrorSchema,
   type VoiceSettings,
+  type Assistance,
   type SavedVoice,
 } from '@aria/shared'
 import { initial, VoiceSession } from './session'
 
-export function useVoice(api: string) {
+export function useVoice(api: string, unlocked = true) {
   const [settings, set] = useState<VoiceSettings>(defaults)
   const [callLanguage, setCallLanguage] = useState<VoiceSettings['language']>()
   const [saved, remember] = useState<SavedVoice>()
@@ -29,7 +31,7 @@ export function useVoice(api: string) {
   )
   const dirty = !!saved && Object.keys(changes).length > 0
   const stale = !!saved && BigInt(remote) > BigInt(saved.revision)
-  const loading = phase !== 'idle'
+  const loading = unlocked && phase !== 'idle'
   function accept(record: SavedVoice) {
     if (BigInt(record.revision) < received.current) {
       warn('A newer version is active. Reload saved settings.')
@@ -42,12 +44,13 @@ export function useVoice(api: string) {
     session.current?.change(next)
   }
   useEffect(() => {
+    if (!unlocked) return
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 15000)
     let disposed = false
     async function load() {
       try {
-        const response = await fetch(url, { cache: 'no-store', signal: controller.signal })
+        const response = await managerFetch(url, { cache: 'no-store', signal: controller.signal })
         const result = voiceReply.parse(await response.json())
         if (!disposed) accept(result.data)
       } catch {
@@ -63,7 +66,7 @@ export function useVoice(api: string) {
       controller.abort()
       clearTimeout(timeout)
     }
-  }, [url, attempt])
+  }, [url, attempt, unlocked])
   function reload() {
     warn('')
     status('loading')
@@ -76,7 +79,7 @@ export function useVoice(api: string) {
     status(reset ? 'resetting' : 'saving')
     warn('')
     try {
-      const response = await fetch(url + (reset ? '/reset' : ''), {
+      const response = await managerFetch(url + (reset ? '/reset' : ''), {
         method: reset ? 'POST' : 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
@@ -150,6 +153,7 @@ export function useVoice(api: string) {
     start,
     change,
     meter,
+    assist: (request: Assistance) => session.current?.assist(request),
     end: () => session.current?.close(),
     mute: () => session.current?.mute(),
     save,

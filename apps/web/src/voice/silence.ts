@@ -43,6 +43,10 @@ export class Silence {
     this.phase = closing ? 'closing' : 'checked'
     const text = messages[lang][closing ? 1 : 0]
     this.deadline = performance.now() + (closing ? 4000 : waitMs)
+    this.speak(text, lang, 1, closing)
+    this.announce(text, !!this.speech, lang, closing)
+  }
+  speak(text: string, lang: SupportedLanguage, rate: number, closing = false) {
     const engine = window.speechSynthesis
     try {
       const voice = engine
@@ -58,6 +62,7 @@ export class Silence {
         typeof SpeechSynthesisUtterance !== 'undefined'
       ) {
         const line = new SpeechSynthesisUtterance(text)
+        line.rate = rate
         line.voice = voice
         line.lang = voice.lang
         line.onend = () => {
@@ -76,6 +81,6 @@ export class Silence {
     } catch {
       this.speech = undefined
     }
-    this.announce(text, !!this.speech, lang, closing)
+    return !!this.speech
   }
 }

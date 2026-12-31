@@ -1,6 +1,6 @@
 import { analyticsQuery, analyticsSchema, type RangeKey } from '@aria/shared'
 import { transaction } from './db/pool.js'
-import { localRouter } from './settings.js'
+import { Router } from 'express'
 
 const windows = { today: 1, '7d': 7, '30d': 30, all: null }
 export function percentage(part: number, total: number) {
@@ -70,8 +70,8 @@ export function analyticsStore(schema = 'aria') {
       schema,
     )
 }
-export function analyticsRoutes(origin: string, read: ReturnType<typeof analyticsStore>) {
-  const router = localRouter(origin)
+export function analyticsRoutes(read: ReturnType<typeof analyticsStore>) {
+  const router = Router()
   router.get('/', async (req, res) => {
     const parsed = analyticsQuery.safeParse(req.query)
     if (!parsed.success) {

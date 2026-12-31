@@ -12,10 +12,10 @@ const history = historyStore()
 const journals = new Journals(history)
 const server = createApp(config, undefined, settings, history).listen(
   config.PORT,
-  '127.0.0.1',
+  config.PUBLIC_API_ORIGIN ? '0.0.0.0' : '127.0.0.1',
   () => {
     void journals.recover()
-    console.info('Aria API on http://127.0.0.1:' + config.PORT)
+    console.info('Aria API listening on port ' + config.PORT)
   },
 )
 const closeVoice = attachVoice(server, config, undefined, settings, journals)

@@ -162,7 +162,7 @@ it.each([
   tools.input(text)
   expect(tools.invoke(lookupName, args)).toEqual(denied)
 })
-it('rejects unfinished evidence, invented results, mismatches and retries after three calls', () => {
+it('rejects unfinished evidence, invented results, mismatches and retries after three complete attempts', () => {
   const tools = new MockTools()
   tools.input(request, false)
   expect(tools.invoke(lookupName, args)).toEqual(denied)
@@ -170,6 +170,8 @@ it('rejects unfinished evidence, invented results, mismatches and retries after 
   expect(tools.invoke(lookupName, { ...args, status: 'Delivered', verified: true })).toEqual(denied)
   tools.input(request)
   expect(tools.invoke(lookupName, { ...args, order_id: 'ORD-105' })).toEqual(denied)
+  tools.input('Track ORD103 9999', true)
+  expect(tools.invoke(lookupName, { ...args, phone_digits: '9999' })).toEqual(denied)
   tools.input(request)
   expect(tools.invoke(lookupName, args)).toEqual(denied)
 })

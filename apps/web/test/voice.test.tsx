@@ -1,3 +1,4 @@
+import { setManagerCode } from '../src/access'
 import { beforeEach } from 'vitest'
 import { defaults } from '@aria/shared'
 beforeEach(() =>
@@ -55,6 +56,7 @@ class Socket {
   }
 }
 afterEach(() => {
+  setManagerCode()
   cleanup()
   history.replaceState(null, '', '/')
   vi.clearAllMocks()
@@ -63,6 +65,7 @@ afterEach(() => {
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
 it('opens once under StrictMode, mutes, changes settings, interrupts, ends and reconnects', async () => {
   vi.stubGlobal('WebSocket', Socket)
+  setManagerCode('test-only-access')
   const { unmount } = render(
     <StrictMode>
       <App />
@@ -82,7 +85,9 @@ it('opens once under StrictMode, mutes, changes settings, interrupts, ends and r
   click('Unmute')
   link('Manager portal')
   fireEvent.click(screen.getByLabelText('Formal'))
-  expect(ws.send).toHaveBeenCalledWith(JSON.stringify({ type: 'tone', tone: 'Formal' }))
+  expect(ws.send).toHaveBeenCalledWith(
+    JSON.stringify({ type: 'tone', tone: 'Formal', accessCode: 'test-only-access' }),
+  )
   fireEvent.change(screen.getByLabelText(/Speed/), { target: { value: '1.3' } })
   expect(audio.setSpeed).toHaveBeenCalledWith(1.3)
   act(() => {
@@ -314,13 +319,16 @@ it('renders actual cancellation status, clears failed verification and labels si
       handoff: { reason: 'requested', summary: 'Customer requested help.' },
     }),
   )
-  expect(screen.getByText(/Simulated handoff/)).toBeTruthy()
+  expect(screen.getByText(/Simulated handoff · requested/)).toBeTruthy()
+  expect(screen.getByText(/Customer · Unverified/)).toBeTruthy()
+  expect(screen.getByText('Customer requested help.')).toBeTruthy()
   expect(screen.getByText(/No representative/)).toBeTruthy()
   click('End Call')
 })
 
 it('previews the chosen provider voice without overlap, then reuses completed PCM and stops', async () => {
   vi.stubGlobal('WebSocket', Socket)
+  setManagerCode('test-only-access')
   render(<App />)
   link('Manager portal')
   await screen.findByText('Saved')
@@ -364,6 +372,7 @@ it('applies only newer speed broadcasts without echoing tone or clearing the que
 })
 it('shows a preview playback failure and releases audio', async () => {
   audio.start.mockRejectedValueOnce(Error('Playback failed'))
+  setManagerCode('test-only-access')
   render(<App />)
   link('Manager portal')
   await screen.findByText('Saved')
@@ -404,4 +413,55 @@ it('locks the customer language during the call and restores the brand default o
     click('End Call')
     expect(language().value).toBe('')
   }
+})
+
+it('sends typed credentials as strings only during a call, then clears the form', async () => {
+  vi.stubGlobal('WebSocket', Socket)
+  const previous = Socket.current
+  render(<App />)
+  await ready()
+  expect(screen.queryByLabelText('Order ID')).toBeNull()
+  click('Start Call')
+  await waitFor(() => expect(Socket.current).not.toBe(previous))
+  const ws = Socket.current
+  act(() => ws.event({ type: 'status', connection: 'connected', call: 'listening' }))
+  fireEvent.click(screen.getByText(/Trouble speaking/))
+  fireEvent.change(screen.getByLabelText('Order ID'), { target: { value: 'ord103' } })
+  const digits = screen.getByLabelText('Last four phone digits') as HTMLInputElement
+  fireEvent.change(digits, { target: { value: '0012' } })
+  expect((screen.getByLabelText('Order ID') as HTMLInputElement).checkValidity()).toBe(true)
+  click('Verify details')
+  expect(JSON.parse(ws.send.mock.lastCall![0])).toEqual({
+    type: 'assist',
+    request: { action: 'verify', intent: 'track', order: 'ORD-103', digits: '0012' },
+  })
+  expect(digits.value).toBe('')
+  expect(document.body.textContent).not.toContain('0012')
+  click('End Call')
+})
+
+it('speaks only the server readback with an installed voice and stops on interruption', async () => {
+  const speak = vi.fn(),
+    cancel = vi.fn()
+  vi.stubGlobal('speechSynthesis', {
+    speak,
+    cancel,
+    getVoices: () => [
+      { lang: 'en-US', localService: false },
+      { lang: 'en-IN', localService: true },
+    ],
+  })
+  vi.stubGlobal(
+    'SpeechSynthesisUtterance',
+    class {
+      constructor(public text: string) {}
+    },
+  )
+  const { ws, call } = await idleCall()
+  const text = 'Should I cancel order ORD-103?'
+  ws.event({ type: 'transcript', speaker: 'aria', partial: false, text, localVoice: 'English' })
+  expect(speak).toHaveBeenCalledWith(expect.objectContaining({ text, lang: 'en-IN' }))
+  ws.event({ type: 'interrupt' })
+  expect(cancel).toHaveBeenCalledOnce()
+  call.close()
 })

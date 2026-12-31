@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Pool, PoolClient } from 'pg'
 import { databaseUrl } from '../src/env.js'
@@ -15,7 +16,8 @@ import { seed } from '../src/db/seed.js'
 
 const example =
   'postgresql://sample:synthetic@db.invalid/sample?sslmode=require&channel_binding=require'
-const client = (query = vi.fn()) => ({ query, release: vi.fn() }) as unknown as PoolClient
+const client = (query = vi.fn()) =>
+  Object.assign(new EventEmitter(), { query, release: vi.fn() }) as unknown as PoolClient
 const pool = (connect = vi.fn()) => ({ connect }) as unknown as Pool
 afterEach(async () => {
   await closeDatabase()
@@ -70,6 +72,18 @@ describe('PostgreSQL configuration', () => {
   })
 })
 describe('transaction safety', () => {
+  it('discards a checked-out connection lost between statements without replay', async () => {
+    const handle = client()
+    const work = vi.fn(async () => {
+      handle.emit('error', Error('connection reset'))
+    })
+    await expect(transaction(work, pool(vi.fn().mockResolvedValue(handle)))).rejects.toThrow(
+      'connection lost',
+    )
+    expect(handle.release).toHaveBeenCalledWith(true)
+    expect(work).toHaveBeenCalledOnce()
+    expect(handle.listenerCount('error')).toBe(0)
+  })
   it('commits once and releases the client', async () => {
     const query = vi.fn(),
       handle = client(query)

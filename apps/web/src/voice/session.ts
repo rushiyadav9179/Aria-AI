@@ -1,8 +1,10 @@
+import { managerCode } from '../access'
 import {
   eventSchema,
   voicePath,
   type CallStatus,
   type Control,
+  type Assistance,
   type Metrics,
   type Handoff,
   type VoiceConnectionStatus,
@@ -29,6 +31,8 @@ export interface View {
   clips: number
   rates: string
   queued: number
+  challenge?: { order: string; token: string; action: 'identifier' | 'decision' }
+  feedback?: string
   handoff?: Handoff
   order?: { id: string; status: string }
   error?: string
@@ -50,6 +54,8 @@ export function initial(): View {
   }
 }
 const micErrors: Record<string, string> = {
+  AbortError: 'Microphone startup was interrupted. Reconnect the device and try again.',
+  SecurityError: 'Microphone access is blocked. Use localhost or HTTPS and check site permissions.',
   NotAllowedError:
     'Microphone permission denied. Allow microphone access in your browser and Windows settings.',
   NotFoundError: 'No microphone found. Connect a microphone and try again.',
@@ -142,12 +148,14 @@ export class VoiceSession {
           voice: this.settings.voice,
           tone: this.settings.tone,
           preview,
+          accessCode: preview ? managerCode() : undefined,
           language,
         })
       ws.onmessage = ({ data }) => this.receive(data)
       ws.onerror = () =>
         this.close('Could not reach the voice server. Check the API, origin and session limit.')
-      ws.onclose = () => this.close('Voice connection closed. Start a new session.')
+      ws.onclose = () =>
+        this.close('Voice connection lost. Check your network and start a new call.')
     } catch (e) {
       this.close(
         e instanceof DOMException
@@ -159,6 +167,14 @@ export class VoiceSession {
       )
     }
   }
+  assist(request: Assistance) {
+    if (this.closed || this.view.preview || this.view.connection !== 'connected') return
+    this.view.challenge = undefined
+    this.view.feedback = 'Checking…'
+    this.silence.activity()
+    this.send({ type: 'assist', request })
+    this.publish()
+  }
   private send(message: Control) {
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(message))
   }
@@ -166,7 +182,7 @@ export class VoiceSession {
     if (this.view.preview) return
     if (settings.speed !== this.settings.speed) this.audio.setSpeed(settings.speed)
     if (settings.tone !== this.settings.tone && this.view.connection === 'connected')
-      this.send({ type: 'tone', tone: settings.tone })
+      this.send({ type: 'tone', tone: settings.tone, accessCode: managerCode() })
     this.settings = settings
   }
   mute() {
@@ -291,9 +307,32 @@ export class VoiceSession {
       case 'first':
         v.metrics.provider = event.provider
         break
+      case 'feedback':
+        v.feedback = event.message
+        break
+      case 'identifier':
+      case 'challenge':
+        v.challenge = {
+          order: event.order,
+          token: event.token,
+          action: event.type === 'identifier' ? 'identifier' : 'decision',
+        }
+        v.feedback = undefined
+        if (event.type === 'identifier') v.order = undefined
+        break
       case 'transcript': {
+        if (event.speaker === 'customer') {
+          v.challenge = undefined
+          if (!event.partial) v.feedback = undefined
+        }
         const { speaker, text, partial } = event
         this.silence.activity(partial ? '' : text)
+        if (event.localVoice && speaker === 'aria') {
+          this.onset = this.endAt = undefined
+          if (!this.silence.speak(text, event.localVoice, this.settings.speed))
+            this.log('Order response · text only (no local voice available)')
+          if (v.feedback?.startsWith('Could not verify')) v.feedback = text
+        }
         if (this.onset != null && v.metrics.firstText === null)
           v.metrics.firstText = now - this.onset
         if (this.onset == null && speaker === 'customer') this.earlyText ??= now
@@ -304,6 +343,9 @@ export class VoiceSession {
         break
       }
       case 'interrupt':
+        this.silence.stop()
+        v.challenge = undefined
+        v.feedback = undefined
         if (this.pending) {
           this.clear()
           this.log('Provider interrupted playback')
@@ -331,7 +373,29 @@ export class VoiceSession {
             event.verified && event.order && event.status
               ? { id: event.order, status: event.status }
               : undefined
-          v.handoff = event.handoff
+          v.challenge = undefined
+          v.feedback =
+            event.outcome === 'verification_failed'
+              ? 'Verification failed. Check both details.'
+              : event.outcome === 'verification_incomplete' || event.outcome === 'invalid_arguments'
+                ? 'Could not verify the request. Try the options below.'
+                : event.outcome === 'cancellation_not_allowed'
+                  ? 'Only Processing orders can be cancelled.'
+                  : event.outcome === 'confirmation_required'
+                    ? 'Wait for Aria to repeat your order before confirming.'
+                    : undefined
+          if (event.handoff) v.handoff = event.handoff
+          else if (
+            v.handoff &&
+            (event.name === 'get_order_details' || event.name === 'cancel_order')
+          ) {
+            const { reason, summary } = v.handoff
+            v.handoff = { reason, summary }
+          }
+          v.error =
+            event.outcome === 'temporary_failure' || event.outcome === 'unexpected_error'
+              ? 'Order service unavailable. The result is unconfirmed. Check order status before retrying.'
+              : undefined
           this.log(event.name + ' · ' + event.outcome + ' · ' + event.durationMs + ' ms')
           break
         }
@@ -400,6 +464,8 @@ export class VoiceSession {
         connection: error ? 'error' : 'disconnected',
         call: error ? 'failed' : 'ended',
         muted: false,
+        feedback: undefined,
+        challenge: undefined,
         error,
       })
     }

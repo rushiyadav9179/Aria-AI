@@ -30,7 +30,7 @@ async function setup(
   journals?: Journals,
 ) {
   const server = createServer()
-  const config = parseEnv(env)
+  const config = parseEnv({ MANAGER_ACCESS_CODE: 'test-only-access', ...env })
   const calls: Array<
     ReturnType<typeof sessions> & {
       emit: (event: ProviderEvent) => void
@@ -73,7 +73,14 @@ async function setup(
   async function connect(preview = false, language?: string) {
     const clientState = client()
     await once(clientState.ws, 'open')
-    clientState.ws.send(JSON.stringify({ ...start, preview, language }))
+    clientState.ws.send(
+      JSON.stringify({
+        ...start,
+        preview,
+        language,
+        accessCode: preview ? 'test-only-access' : undefined,
+      }),
+    )
     await vi.waitFor(() =>
       expect(clientState.events).toContainEqual(
         expect.objectContaining({ connection: 'connected' }),
@@ -81,7 +88,7 @@ async function setup(
     )
     return clientState
   }
-  return { client, connect, calls, stop }
+  return { client, connect, calls, stop, port }
 }
 it('isolates callers, streams exact binary audio and handles endpoint, tone and provider interruption', async () => {
   const { connect, calls } = await setup()
@@ -90,7 +97,7 @@ it('isolates callers, streams exact binary audio and handles endpoint, tone and 
   const pcm = Buffer.alloc(640, 7)
   a.ws.send(pcm)
   a.ws.send(JSON.stringify({ type: 'endpoint', frame: 1 }))
-  a.ws.send(JSON.stringify({ type: 'tone', tone: 'Formal' }))
+  a.ws.send(JSON.stringify({ type: 'tone', tone: 'Formal', accessCode: 'test-only-access' }))
   await vi.waitFor(() => expect(calls[0]!.tone).toHaveBeenCalledWith('Formal'))
   expect(calls[0]!.audio).toHaveBeenCalledWith(pcm)
   expect(calls[1]!.audio).not.toHaveBeenCalled()
@@ -346,4 +353,36 @@ it('rejects unsupported caller language before provider setup', async () => {
   ws.send(JSON.stringify({ ...start, language: 'invalid' }))
   expect((await once(ws, 'close'))[0]).toBe(1008)
   expect(calls).toHaveLength(0)
+})
+
+it('blocks unauthenticated previews and tone controls but accepts public calls', async () => {
+  const { client, connect, calls } = await setup()
+  const bad = client()
+  await once(bad.ws, 'open')
+  bad.ws.send(JSON.stringify({ ...start, preview: true }))
+  expect((await once(bad.ws, 'close'))[0]).toBe(1008)
+  expect(calls).toHaveLength(0)
+  const publicCall = await connect()
+  publicCall.ws.send(JSON.stringify({ type: 'tone', tone: 'Formal' }))
+  expect((await once(publicCall.ws, 'close'))[0]).toBe(1008)
+  expect(calls[0]!.tone).not.toHaveBeenCalled()
+})
+
+it('accepts the exact hosted WebSocket host and origin behind a proxy', async () => {
+  const origin = 'https://demo.example.org'
+  const { port } = await setup({
+    NODE_ENV: 'production',
+    WEB_ORIGIN: origin,
+    PUBLIC_API_ORIGIN: 'https://api.example.org',
+  })
+  const socket = new WebSocket('ws://127.0.0.1:' + port + voicePath, {
+    origin,
+    headers: { Host: 'api.example.org', 'X-Forwarded-For': '192.0.2.10' },
+  })
+  try {
+    await once(socket, 'open')
+    expect(socket.readyState).toBe(WebSocket.OPEN)
+  } finally {
+    socket.terminate()
+  }
 })
