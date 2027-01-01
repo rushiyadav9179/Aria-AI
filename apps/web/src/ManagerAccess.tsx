@@ -57,7 +57,16 @@ export function Access({ api, unlock }: { api: string; unlock: () => void }) {
   )
 }
 
-export function DemoReset({ api, busy }: { api: string; busy: boolean }) {
+export function DemoReset({
+  api,
+  busy,
+  needsCode = false,
+}: {
+  api: string
+  busy: boolean
+  needsCode?: boolean
+}) {
+  const [code, setCode] = useState('')
   const [pending, wait] = useState(false)
   const [message, show] = useState('')
   return (
@@ -65,10 +74,23 @@ export function DemoReset({ api, busy }: { api: string; busy: boolean }) {
       <div>
         <h2 className="font-semibold">Demo orders</h2>
         <p>Restore all six sample orders. Call history and voice settings stay unchanged.</p>
-        <p role="status">{message}</p>
+        {needsCode && (
+          <label>
+            Manager access code for reset{' '}
+            <input
+              type="password"
+              autoComplete="off"
+              maxLength={128}
+              value={code}
+              disabled={busy || pending}
+              onChange={(e) => setCode(e.target.value)}
+            />
+          </label>
+        )}
+        {message && <p role="status">{message}</p>}
       </div>
       <button
-        disabled={busy || pending}
+        disabled={busy || pending || (needsCode && !code)}
         onClick={async () => {
           if (
             !window.confirm('Restore all six original orders? This will undo demo cancellations.')
@@ -77,12 +99,16 @@ export function DemoReset({ api, busy }: { api: string; busy: boolean }) {
           wait(true)
           show('')
           try {
-            const res = await managerFetch(api + '/api/manager/reset', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ confirm: true }),
-              signal: AbortSignal.timeout(20000),
-            })
+            const res = await managerFetch(
+              api + '/api/manager/reset',
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ confirm: true }),
+                signal: AbortSignal.timeout(20000),
+              },
+              needsCode ? code : undefined,
+            )
             const data = await res.json()
             show(
               res.ok && data.ok === true
@@ -92,6 +118,7 @@ export function DemoReset({ api, busy }: { api: string; busy: boolean }) {
           } catch {
             show('Reset unconfirmed. Check the API and order status before retrying.')
           } finally {
+            setCode('')
             wait(false)
           }
         }}

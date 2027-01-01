@@ -172,6 +172,8 @@ it('keeps a late endpoint out of the next reply and clears only once on local sp
   for (let i = 1; i <= 3; i++) sample(i, true)
   ws.event(new ArrayBuffer(640))
   play(120, 0)
+  ws.event({ type: 'transcript', speaker: 'aria', partial: false, text: 'First reply' })
+  ws.event({ type: 'done' })
   for (let i = 4; i <= 18; i++) sample(i, false)
   expect(view.metrics.total).toBeNull()
   expect(view.events).toContain('Playback began before local endpoint detection')
@@ -184,7 +186,10 @@ it('keeps a late endpoint out of the next reply and clears only once on local sp
   expect(view.events.filter((e) => e.includes('playback'))).toHaveLength(1)
   for (let i = 22; i <= 36; i++) sample(i, false)
   ws.event(new ArrayBuffer(640))
+  ws.event({ type: 'transcript', speaker: 'aria', partial: false, text: 'Second reply' })
+  ws.event({ type: 'done' })
   play(900, 0)
+  expect(view.lines.map((line) => line.latencyMs)).toEqual([undefined, 480])
   expect(view.samples).toEqual([480])
   call.close()
 })
@@ -463,5 +468,115 @@ it('speaks only the server readback with an installed voice and stops on interru
   expect(speak).toHaveBeenCalledWith(expect.objectContaining({ text, lang: 'en-IN' }))
   ws.event({ type: 'interrupt' })
   expect(cancel).toHaveBeenCalledOnce()
+  call.close()
+})
+
+it('falls back to non-local voices and records real latency on localVoice playback', async () => {
+  let activeUtterance: { onstart?: () => void } | undefined
+  const speak = vi.fn((u: { onstart?: () => void }) => {
+    activeUtterance = u
+  })
+  vi.stubGlobal('speechSynthesis', {
+    cancel: vi.fn(),
+    speak,
+    resume: vi.fn(),
+    speaking: false,
+    pending: false,
+    paused: false,
+    getVoices: () => [{ lang: 'en-IN', localService: false }],
+  })
+  vi.stubGlobal(
+    'SpeechSynthesisUtterance',
+    class {
+      onstart?: () => void
+      onend?: () => void
+      onerror?: () => void
+    },
+  )
+  const { ws, call, view } = await idleCall()
+  const [frame] = audio.bind.mock.lastCall! as [(f: Frame, t: number) => void]
+  const sample = (seq: number, loud: boolean) =>
+    frame({ seq, pcm: new Int16Array(320).fill(loud ? 4000 : 0).buffer, at: 0, clips: 0 }, seq * 20)
+  for (let i = 1; i <= 3; i++) sample(i, true)
+  for (let i = 4; i <= 18; i++) sample(i, false)
+  ws.event({
+    type: 'transcript',
+    speaker: 'aria',
+    partial: false,
+    text: 'Your order status is Processing.',
+    localVoice: 'English',
+  })
+  expect(speak).toHaveBeenCalledOnce()
+  activeUtterance?.onstart?.()
+  expect(view().metrics.total).not.toBeNull()
+  expect(view().samples).toHaveLength(1)
+  expect(view().lines.at(-1)?.latencyMs).toBe(view().samples[0])
+  const latest = view().metrics.total
+  for (let i = 19; i <= 21; i++) sample(i, true)
+  expect(view().metrics.total).toBe(latest)
+  call.close()
+})
+
+it('prevents simultaneous Gemini Web Audio and browser speechSynthesis playback', async () => {
+  const speak = vi.fn(),
+    cancel = vi.fn()
+  vi.stubGlobal('speechSynthesis', {
+    cancel,
+    speak,
+    resume: vi.fn(),
+    speaking: false,
+    pending: false,
+    paused: false,
+    getVoices: () => [{ lang: 'en-IN', localService: true }],
+  })
+  vi.stubGlobal(
+    'SpeechSynthesisUtterance',
+    class {
+      onstart?: () => void
+      onend?: () => void
+      onerror?: () => void
+    },
+  )
+  const { ws, call, view } = await idleCall()
+  // Gemini PCM is playing, then an authoritative localVoice reply arrives
+  ws.event(new ArrayBuffer(640))
+  expect(audio.push).toHaveBeenCalledTimes(1)
+  ws.event({
+    type: 'transcript',
+    speaker: 'aria',
+    partial: false,
+    text: "Those digits don't match. Please try again.",
+    localVoice: 'English',
+  })
+  expect(audio.clear).toHaveBeenCalledOnce()
+  expect(view().events).toContain('Authoritative reply cleared queued audio')
+  // Tail PCM from the same suppressed turn must be dropped
+  ws.event(new ArrayBuffer(640))
+  expect(audio.push).toHaveBeenCalledTimes(1)
+  // On the next turn, Gemini PCM stops active browser speechSynthesis
+  ws.event({ type: 'done' })
+  ws.event(new ArrayBuffer(640))
+  expect(cancel).toHaveBeenCalledOnce()
+  expect(audio.push).toHaveBeenCalledTimes(2)
+  call.close()
+})
+
+it('attaches a PCM onset to its own later caption without carrying it into a text-only reply', async () => {
+  const { ws, call, view } = await idleCall()
+  const [frame, play] = audio.bind.mock.lastCall! as [
+    (f: Frame, t: number) => void,
+    (at: number | null, q: number) => void,
+  ]
+  for (let i = 1; i <= 18; i++)
+    frame(
+      { seq: i, pcm: new Int16Array(320).fill(i <= 3 ? 4000 : 0).buffer, at: 0, clips: 0 },
+      i * 20,
+    )
+  ws.event(new ArrayBuffer(640))
+  play(460, 0)
+  ws.event({ type: 'transcript', speaker: 'aria', partial: false, text: 'It arrives soon.' })
+  ws.event({ type: 'done' })
+  ws.event({ type: 'transcript', speaker: 'aria', partial: false, text: 'Text only.' })
+  expect(view().lines.map((line) => line.latencyMs)).toEqual([400, undefined])
   call.close()
 })

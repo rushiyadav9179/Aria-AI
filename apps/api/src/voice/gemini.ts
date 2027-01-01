@@ -1,7 +1,8 @@
 import { CallMemory } from './memory.js'
 import { policyQuestion } from '../intelligence/tools.js'
+import { digitCount } from '../intelligence/evidence.js'
 import { randomUUID } from 'node:crypto'
-import { generalReply, policyFallback, reply, replyLanguage } from './replies.js'
+import { generalReply, policyFallback, reply, replyLanguage, streamableTurn } from './replies.js'
 import type { Assistance, SupportedLanguage } from '@aria/shared'
 import type { Result, Store } from '../intelligence/store.js'
 import {
@@ -78,17 +79,79 @@ export const openGemini: OpenSession = async (config, start, emit, fail, prefere
   const ai = new GoogleGenAI({ apiVersion: 'v1beta', apiKey: config.GEMINI_API_KEY })
   let stopped = false
   const startAt = performance.now()
+  let turnSequence = 0
+  let turnCorrelation = ''
+  let turnStartedAt = 0
+  let transcriptionStartedAt = 0
+  let audioStarted = false
+  function beginTurn() {
+    if (turnCorrelation) return
+    turnSequence++
+    turnCorrelation = randomUUID()
+    turnStartedAt = performance.now()
+    transcriptionStartedAt = 0
+    audioStarted = false
+  }
   const trace =
     config.NODE_ENV === 'development'
       ? (category: string) =>
-          emit({
-            type: 'notice',
-            message:
-              'Verification +' + Math.round(performance.now() - startAt) + ' ms · ' + category,
-          })
+          (() => {
+            beginTurn()
+            emit({
+              type: 'notice',
+              message:
+                'Verification +' +
+                Math.round(performance.now() - startAt) +
+                ' ms · turn ' +
+                turnSequence +
+                ' · correlation ' +
+                turnCorrelation +
+                ' · ' +
+                category,
+            })
+          })()
       : undefined
   const tools = new ToolSession(store, trace)
   const memory = new CallMemory()
+  function recordTranscript(
+    text: string,
+    status: 'final' | 'interim',
+    accepted: boolean,
+    before: string,
+  ) {
+    beginTurn()
+    if (!transcriptionStartedAt) transcriptionStartedAt = performance.now()
+    trace?.(
+      'transcript ' +
+        status +
+        ' · digits ' +
+        digitCount(text) +
+        ' · evidence ' +
+        (accepted ? 'accepted' : 'skipped') +
+        ' · state ' +
+        before +
+        ' → ' +
+        tools.evidence.state +
+        ' · pending order ' +
+        tools.hasPendingOrder +
+        ' · confirmed order ' +
+        tools.hasConfirmedOrder,
+    )
+    if (status === 'final')
+      trace?.(
+        'transcription timing · ' +
+          Math.round(performance.now() - transcriptionStartedAt) +
+          ' ms from first transcript fragment',
+      )
+  }
+  function emitTurnAudio(frame: Buffer) {
+    beginTurn()
+    if (!audioStarted) {
+      audioStarted = true
+      trace?.('audio startup · ' + Math.round(performance.now() - turnStartedAt) + ' ms')
+    }
+    emit(frame)
+  }
   let expires = Infinity
   function sync(input = '', output = '', typed = false, local = false) {
     if (start.preview || stopped) return
@@ -109,6 +172,7 @@ export const openGemini: OpenSession = async (config, start, emit, fail, prefere
   let presented = ''
   let captions = ''
   let audio: Buffer[] = []
+  let streamed = false
   // Bound a turn to 30 seconds of mono 24 kHz PCM16.
   const maxAudioBytes = 30 * 24000 * 2
   let size = 0
@@ -119,6 +183,7 @@ export const openGemini: OpenSession = async (config, start, emit, fail, prefere
     presented = ''
     captions = ''
     audio = []
+    streamed = false
     size = 0
     resultForTurn = undefined
     completing = false
@@ -149,14 +214,14 @@ export const openGemini: OpenSession = async (config, start, emit, fail, prefere
       Math.max(0, Math.min(tools.evidence.hasText ? 450 : 1000, remaining)),
     )
   }
-  function clearPending(interrupted = false) {
+  function clearPending(interrupted = false, reason = 'pending tool cleared') {
     clearTimeout(timer)
     pending = undefined
     discard()
     epoch++
     challenge = undefined
-    if (interrupted) tools.interrupt()
-    else tools.reset()
+    if (interrupted) tools.interrupt(reason)
+    else tools.reset(reason)
     sync()
   }
   async function respond(call: Call, reject = false, started = performance.now(), typed = false) {
@@ -165,7 +230,11 @@ export const openGemini: OpenSession = async (config, start, emit, fail, prefere
     try {
       if (start.preview) return
       const text = tools.evidence.transcript
-      const action = !typed && !reject ? tools.action() : undefined
+      let action: FunctionCall | undefined
+      if (!typed && !reject) {
+        action = tools.action()
+        trace?.('action get_order_details · ' + (action?.name === 'get_order_details'))
+      }
       if (
         !reject &&
         !typed &&
@@ -190,11 +259,12 @@ export const openGemini: OpenSession = async (config, start, emit, fail, prefere
         action &&
         (action.name !== name ||
           (name === 'transfer_to_human' && call.args?.reason !== action.args?.reason))
-      const actual = redirect ? action : call
+      const actual = redirect && action ? action : call
       const { result, handoff, durationMs } = await tools.execute(actual, reject, started)
       if (stopped || generation !== epoch) return
       resultForTurn = result
       audio = [] // Protected replies are rendered from the backend result.
+      streamed = false
       const known = toolNames.safeParse(actual.name)
       if (known.success)
         emit({
@@ -337,17 +407,18 @@ export const openGemini: OpenSession = async (config, start, emit, fail, prefere
     if (!start.preview) {
       if (
         !fallback &&
-        tools.evidence.transcript &&
-        generalReply(captions) &&
-        size <= maxAudioBytes
+        (streamed || (tools.evidence.transcript && generalReply(captions) && size <= maxAudioBytes))
       ) {
+        trace?.('reply source · Gemini')
         aria = captions
-        emit({ type: 'transcript', speaker: 'aria', partial: false, text: captions })
-        for (const chunk of audio) emit(chunk)
+        if (captions.trim())
+          emit({ type: 'transcript', speaker: 'aria', partial: false, text: captions })
+        if (!streamed) for (const chunk of audio) emitTurnAudio(chunk)
       } else if (
         fallback ||
         (tools.evidence.transcript && (captions || size || policyQuestion(customer)))
       ) {
+        trace?.('reply source · ' + (fallback ? 'local verification' : 'generic fallback'))
         const text =
           fallback ??
           policyFallback(customer, language) ??
@@ -355,8 +426,10 @@ export const openGemini: OpenSession = async (config, start, emit, fail, prefere
         aria = text
         local = text !== captions.trim()
         tools.output(text)
-        if (text !== presented)
+        if (text !== presented) {
+          if (streamed) emit({ type: 'interrupt' })
           emit({ type: 'transcript', speaker: 'aria', partial: false, text, localVoice: language })
+        }
       }
     }
     tools.endTurn()
@@ -375,6 +448,7 @@ export const openGemini: OpenSession = async (config, start, emit, fail, prefere
     consumed = false
     discard()
     emit({ type: 'done' })
+    turnCorrelation = ''
   }
   function message(m: LiveServerMessage) {
     if (stopped) return
@@ -382,32 +456,56 @@ export const openGemini: OpenSession = async (config, start, emit, fail, prefere
       if (m.setupComplete) emit({ type: 'ready' })
       if (m.goAway) emit({ type: 'notice', message: 'Provider session ending soon.' })
       if (m.toolCallCancellation) {
-        clearPending()
+        clearPending(false, 'provider tool cancellation')
         consumed = false
         emit({ type: 'notice', message: 'Tool request cancelled.' })
       }
       const c = m.serverContent
       if (c?.interrupted) {
-        clearPending(true)
+        clearPending(true, 'provider interruption')
         consumed = false
         emit({ type: 'interrupt' })
       }
+      if (
+        c?.inputTranscription ||
+        c?.interimInputTranscription ||
+        m.toolCall?.functionCalls?.length
+      )
+        beginTurn()
       if (c?.inputTranscription?.text || c?.interimInputTranscription?.text) challenge = undefined
       if (c?.inputTranscription?.text && consumed) {
-        clearPending()
-        trace?.('late transcript invalidated authorization')
+        if (tools.evidence.retainedOrder && !tools.awaitingConsent) {
+          clearPending(true, 'late transcript preserves retry intent')
+          consumed = false
+          trace?.('late transcript started retry turn')
+        } else {
+          clearPending(false, 'late transcript invalidates authorization and consent')
+          consumed = false
+          trace?.('late transcript starts fresh evidence')
+        }
       }
-      if (c?.inputTranscription && !consumed) {
-        tools.input(c.inputTranscription.text ?? '', c.inputTranscription.finished)
-        customer = tools.evidence.transcript
-        if (preference === 'auto' && tools.evidence.transcript)
-          language = replyLanguage(tools.evidence.transcript, language)
-        if (pending && tools.ready(pending.name)) resolveLookup()
-        else if (pending && c.inputTranscription.text) armDeadline()
+      if (c?.inputTranscription) {
+        const before = tools.evidence.state
+        if (!consumed) {
+          tools.input(c.inputTranscription.text ?? '', c.inputTranscription.finished)
+          customer = tools.evidence.transcript
+          if (preference === 'auto' && tools.evidence.transcript)
+            language = replyLanguage(tools.evidence.transcript, language)
+          if (pending && tools.ready(pending.name)) resolveLookup()
+          else if (pending && c.inputTranscription.text) armDeadline()
+          recordTranscript(
+            c.inputTranscription.text ?? '',
+            c.inputTranscription.finished === false ? 'interim' : 'final',
+            true,
+            before,
+          )
+        } else {
+          recordTranscript(c.inputTranscription.text ?? '', 'final', false, before)
+        }
       }
       const interim = c?.interimInputTranscription?.text
       if (interim) {
-        trace?.('transcript interim ignored')
+        recordTranscript(interim, 'interim', false, tools.evidence.state)
         if (pending) armDeadline()
       }
       if (interim) emit({ type: 'transcript', speaker: 'customer', partial: true, text: interim })
@@ -426,7 +524,17 @@ export const openGemini: OpenSession = async (config, start, emit, fail, prefere
         if (!resultForTurn && inlineData?.mimeType?.startsWith('audio/pcm') && inlineData.data) {
           const pcm = Buffer.from(inlineData.data, 'base64')
           if (start.preview) emit(pcm)
-          else if ((size += pcm.length) <= maxAudioBytes) audio.push(pcm)
+          else if (
+            streamed ||
+            (!pending &&
+              !tools.awaitingConsent &&
+              !tools.evidence.suggestion &&
+              streamableTurn(tools.evidence.transcript) &&
+              (!captions || generalReply(captions)))
+          ) {
+            streamed = true
+            emitTurnAudio(pcm)
+          } else if ((size += pcm.length) <= maxAudioBytes) audio.push(pcm)
         }
       }
       const calls = m.toolCall?.functionCalls ?? []
@@ -464,7 +572,9 @@ export const openGemini: OpenSession = async (config, start, emit, fail, prefere
         tools.evidence.seal()
         if (pending) resolveLookup(!tools.evidence.hasText)
         if (tools.running) return
-        const action = !consumed && !start.preview && tools.action()
+        const action = !consumed && !start.preview ? tools.action() : undefined
+        if (!consumed && !start.preview)
+          trace?.('action get_order_details · ' + (action?.name === 'get_order_details'))
         if (action) {
           consumed = true
           void respond(action, false, performance.now(), true)

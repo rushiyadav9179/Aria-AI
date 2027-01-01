@@ -66,6 +66,7 @@ const guidance: Partial<Record<NonNullable<Verification['reason']>, string>> = {
   ambiguous: 'confirm_identifier_and_intent',
   identifier: 'ask_order_id',
   suffix: 'ask_last_four',
+  suffix_length: 'ask_exact_four',
   incomplete: 'repeat_request',
   expired: 'repeat_request',
   limit: 'stop_verification',
@@ -185,6 +186,12 @@ export class ToolSession {
           : null,
     }
   }
+  get hasPendingOrder() {
+    return this.evidence.hasPendingOrder
+  }
+  get hasConfirmedOrder() {
+    return !!this.activeGrant()
+  }
   private activeGrant() {
     const proof = this.verified
     const now = performance.now()
@@ -269,20 +276,27 @@ export class ToolSession {
     this.evidence.endTurn(this.readbackText)
     this.readbackText = ''
   }
-  interrupt() {
-    // Drop unfinished evidence and any consent. A completed lookup survives ordinary barge-in.
+  interrupt(reason = 'provider interruption') {
+    this.trace?.('interrupt · ' + reason)
+    // Drop unfinished evidence and any consent. A completed lookup or pending retry order survives ordinary barge-in.
     const proof = this.current()
+    const retry = !proof ? this.evidence.retainedOrder : undefined
     const intent = this.intent
-    this.reset()
+    this.reset('interrupted turn')
     this.intent = intent
     if (proof?.stage === 'lookup') this.verified = proof
+    else if (retry) {
+      this.evidence.keepOrderForRetry(retry)
+      this.trace?.('interrupt preserved awaiting_suffix')
+    }
   }
-  reset() {
+  reset(reason = 'session reset') {
+    this.trace?.('reset · ' + reason)
     this.intent = 'unknown'
     this.revision++
     this.verified = undefined
     this.readbackText = ''
-    this.evidence.reset()
+    this.evidence.reset(reason)
   }
   get awaitingConsent() {
     const proof = this.activeGrant()
@@ -336,6 +350,15 @@ export class ToolSession {
           ...failure('verification_incomplete', 'confirm_identifier'),
           candidate: this.evidence.suggestion,
         })
+      if (!pair && this.evidence.reason && guidance[this.evidence.reason]) {
+        const next = guidance[this.evidence.reason]!
+        return deny(
+          failure(
+            next === 'stop_verification' ? 'verification_failed' : 'verification_incomplete',
+            next,
+          ),
+        )
+      }
       if (!fields.success || !normalizeArguments(fields.data.order_id, fields.data.phone_digits))
         return invalid()
       if (!pair) {
@@ -419,10 +442,15 @@ export class ToolSession {
     const revision = this.revision
     const active = () => this.revision === revision
     try {
-      const operation = this.plan(call, blocked)
-      const name = toolNames.safeParse(call.name)
       const correlation = randomUUID()
       this.trace?.('tool reference ' + correlation)
+      const authorizationStarted = performance.now()
+      const operation = this.plan(call, blocked)
+      this.trace?.(
+        'authorization · ' + Math.round(performance.now() - authorizationStarted) + ' ms',
+      )
+      this.trace?.('executor operation · ' + operation.kind)
+      const name = toolNames.safeParse(call.name)
       const args =
         call.args && typeof call.args === 'object' && !Array.isArray(call.args) ? call.args : {}
       let execution: Execution
@@ -450,6 +478,15 @@ export class ToolSession {
       }
       if (!active()) return fallback('interrupted')
       const { grant, result } = execution
+      this.trace?.(
+        execution.verifiedOrderFound === undefined
+          ? 'verified-order repository query · not executed'
+          : 'verified-order repository query · found ' +
+              execution.verifiedOrderFound +
+              ' · ' +
+              Math.round(execution.verifiedOrderQueryMs ?? 0) +
+              ' ms',
+      )
       if (operation.kind === 'lookup') this.evidence.complete(result.verified)
       const now = performance.now()
       const absolute =
@@ -467,6 +504,12 @@ export class ToolSession {
           stage: result.outcome === 'confirmation_required' ? 'challenge' : 'lookup',
         }
       if (result.outcome === 'handoff_recorded') this.transferred = true
+      this.trace?.(
+        'order state · pending ' +
+          this.evidence.hasPendingOrder +
+          ' · confirmed ' +
+          !!this.activeGrant(),
+      )
       this.trace?.(
         'tool ' +
           result.outcome +

@@ -19,7 +19,13 @@ export type Result = {
   note?: string | null
   simulated?: boolean
 }
-export type Response = { result: Result; grant?: Grant; handoff?: Handoff }
+export type Response = {
+  result: Result
+  grant?: Grant
+  handoff?: Handoff
+  verifiedOrderFound?: boolean
+  verifiedOrderQueryMs?: number
+}
 export type Operation =
   | { kind: 'lookup'; pair: Pair; cancel: boolean; previous?: Grant }
   | { kind: 'cancel'; grant: Grant }
@@ -62,6 +68,7 @@ export async function perform(
   const repo = repositories(db)
   if (op.kind === 'handoff') {
     const { reason, grant } = op
+    const queryStarted = performance.now()
     const order = grant
       ? await repo.orders.verified(grant.pair.order_id, grant.pair.phone_digits)
       : null
@@ -73,23 +80,41 @@ export async function perform(
         summary: summaries[reason],
         ...(identified ? { order: order.order_id, customer: order.customer_name } : {}),
       },
+      ...(grant
+        ? {
+            verifiedOrderFound: !!order,
+            verifiedOrderQueryMs: performance.now() - queryStarted,
+          }
+        : {}),
     }
   }
   const pair = op.kind === 'lookup' ? op.pair : op.grant.pair
+  const queryStarted = performance.now()
   const order = await repo.orders.verified(pair.order_id, pair.phone_digits, op.kind === 'cancel')
+  const verifiedOrderQueryMs = performance.now() - queryStarted
   if (!order || (op.kind === 'cancel' && op.grant.ref !== order.id))
-    return { result: failure('verification_failed') }
+    return {
+      result: failure('verification_failed'),
+      verifiedOrderFound: !!order,
+      verifiedOrderQueryMs,
+    }
   if (
     op.kind === 'lookup' &&
     op.previous &&
     (op.previous.ref !== order.id || op.previous.version !== order.version)
   )
-    return { result: failure('verification_failed') }
+    return {
+      result: failure('verification_failed'),
+      verifiedOrderFound: true,
+      verifiedOrderQueryMs,
+    }
   const base = { verified: true, status: order.status, order: order.order_id }
   const grant = { pair, ref: order.id, version: order.version }
   if (op.kind === 'lookup' && !op.cancel) {
     return {
       grant,
+      verifiedOrderFound: true,
+      verifiedOrderQueryMs,
       result: {
         ...base,
         outcome: 'lookup_success',
@@ -102,19 +127,44 @@ export async function perform(
   }
   if (order.status !== 'Processing')
     return {
+      verifiedOrderFound: true,
+      verifiedOrderQueryMs,
       result: {
         ...base,
         outcome: order.status === 'Cancelled' ? 'already_cancelled' : 'cancellation_not_allowed',
       },
     }
-  if (op.kind === 'lookup') return { grant, result: { ...base, outcome: 'confirmation_required' } }
+  if (op.kind === 'lookup')
+    return {
+      grant,
+      verifiedOrderFound: true,
+      verifiedOrderQueryMs,
+      result: { ...base, outcome: 'confirmation_required' },
+    }
   if (order.version !== op.grant.version)
-    return { result: failure('verification_incomplete', 'repeat_request') }
-  if (!active()) return { result: failure('interrupted') }
+    return {
+      result: failure('verification_incomplete', 'repeat_request'),
+      verifiedOrderFound: true,
+      verifiedOrderQueryMs,
+    }
+  if (!active())
+    return {
+      result: failure('interrupted'),
+      verifiedOrderFound: true,
+      verifiedOrderQueryMs,
+    }
   const changed = await repo.orders.compareAndSet(pair.order_id, 'Processing', 'Cancelled')
   return changed
-    ? { result: { ...base, status: 'Cancelled', outcome: 'cancelled' } }
-    : { result: failure('temporary_failure') }
+    ? {
+        result: { ...base, status: 'Cancelled', outcome: 'cancelled' },
+        verifiedOrderFound: true,
+        verifiedOrderQueryMs,
+      }
+    : {
+        result: failure('temporary_failure'),
+        verifiedOrderFound: true,
+        verifiedOrderQueryMs,
+      }
 }
 
 export async function audit(db: PoolClient, request: Request, response: Response) {

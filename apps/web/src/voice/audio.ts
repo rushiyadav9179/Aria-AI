@@ -103,9 +103,11 @@ export class AudioEngine {
     this.player?.port.postMessage(value)
   }
   push(data: ArrayBuffer) {
+    if (this.output?.state === 'suspended') void this.output.resume().catch(() => {})
     this.player?.port.postMessage(new Int16Array(data), [data])
   }
   flush() {
+    if (this.output?.state === 'suspended') void this.output.resume().catch(() => {})
     this.player?.port.postMessage('end')
   }
   clear() {

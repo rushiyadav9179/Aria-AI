@@ -46,11 +46,14 @@ type Context = {
   ambiguous?: boolean
   candidate?: string
   asked?: boolean
+  invalidDigits?: boolean
+  freshOrder?: boolean
 }
 type Reason =
   | 'intent'
   | 'identifier'
   | 'suffix'
+  | 'suffix_length'
   | 'ambiguous'
   | 'incomplete'
   | 'expired'
@@ -111,6 +114,9 @@ export class Verification {
   get isFinal() {
     return this.finished && this.hasText
   }
+  get locked() {
+    return this.attempts >= 3
+  }
   private incomplete = false
   private finished = false
   private expires = 0
@@ -118,6 +124,7 @@ export class Verification {
   private attempts = 0
   private phase: VerificationState = 'intent_unknown'
   private afterLookup = false
+  private lastOrder?: string
   private receivedAt = 0
   private rejection?: Reason
   constructor(
@@ -129,6 +136,13 @@ export class Verification {
   }
   get reason() {
     return this.rejection
+  }
+  get hasPendingOrder() {
+    return !!(
+      this.context?.tracking &&
+      (this.context.order || this.context.candidate) &&
+      performance.now() < this.expires
+    )
   }
   get hasText() {
     return !!this.turn.trim() && !this.incomplete
@@ -143,7 +157,7 @@ export class Verification {
   }
   private expire() {
     if (this.expires && performance.now() >= this.expires) {
-      this.reset()
+      this.reset('evidence expired')
       this.rejection = 'expired'
       this.trace?.('evidence expired')
     }
@@ -177,8 +191,10 @@ export class Verification {
     this.turn = ''
     this.incomplete = this.finished = false
   }
-  reset() {
+  reset(reason = 'verification reset') {
+    this.trace?.('reset · ' + reason)
     this.context = undefined
+    this.lastOrder = undefined
     this.cancel = false
     this.expires = 0
     this.clearTurn()
@@ -226,6 +242,24 @@ export class Verification {
     this.context = { tracking: true, order }
     this.cancel = cancel
   }
+  get retainedOrder() {
+    if (
+      this.allowCancellation &&
+      this.context?.tracking &&
+      this.context.order &&
+      !this.context.ambiguous &&
+      this.attempts < 3 &&
+      performance.now() < this.expires
+    )
+      return this.context.order
+  }
+  keepOrderForRetry(order: string) {
+    if (!this.allowCancellation || this.attempts >= 3) return
+    this.lastOrder = order
+    this.context = { tracking: true, order }
+    this.expires = performance.now() + idleMs
+    this.transition('awaiting_suffix')
+  }
   get proposal() {
     const part = this.evaluate()
     return part?.tracking ? part : undefined
@@ -244,25 +278,60 @@ export class Verification {
     )
       return { tracking: prior.tracking }
     const accepted = this.acceptedIdentifier
-    if (accepted) return { tracking: true, order: accepted, digits: prior?.digits }
+    if (accepted)
+      return { tracking: true, order: accepted, digits: prior?.digits, freshOrder: true }
     const part = this.allowCancellation ? requestFields(this.turn) : parseEvidence(this.turn)
     if (!part) {
+      if (this.allowCancellation && !prior?.order) {
+        const numeric = /^(?:(?:my |the )?order (?:is |id is |number is )?)?(\d{3})[.!?।]*$/iu.exec(
+          this.transcript,
+        )
+        if (numeric) return { tracking: true, ambiguous: true, candidate: 'ORD-' + numeric[1] }
+      }
       if (this.allowCancellation && prior?.tracking && foreignFragment(this.turn))
         return { ...prior, asked: false }
       return
     }
     const tracking = part.tracking || !!prior?.tracking
+    if (this.allowCancellation && part.invalidDigits && !part.order && !prior?.order) {
+      const numeric = /^(?:(?:my |the )?order (?:is |id is |number is )?)?(\d{3})[.!?।]*$/iu.exec(
+        this.transcript,
+      )
+      if (numeric) return { tracking: true, ambiguous: true, candidate: 'ORD-' + numeric[1] }
+    }
     if (part.ambiguous) {
       const compatible =
         prior?.tracking && !prior.order && (!prior.ambiguous || prior.candidate === part.candidate)
+      const intentTracking =
+        tracking ||
+        (this.allowCancellation &&
+          !!part.candidate &&
+          !part.digits &&
+          classifyIntent(this.turn) === 'general')
       return {
-        tracking,
+        tracking: intentTracking,
         ambiguous: true,
         candidate: part.candidate,
         digits: part.candidate
           ? (part.digits ?? (compatible ? prior?.digits : undefined))
           : undefined,
+        invalidDigits: part.invalidDigits,
       }
+    }
+    if (part.invalidDigits) {
+      if (part.order) {
+        const orderTracking =
+          tracking ||
+          (this.allowCancellation && !['return', 'refund'].includes(classifyIntent(this.turn)))
+        return orderTracking
+          ? { tracking: true, order: part.order, invalidDigits: true, freshOrder: true }
+          : { tracking: false }
+      }
+      if (prior?.tracking && prior.order && !prior.ambiguous)
+        return { ...prior, digits: undefined, invalidDigits: true, asked: false }
+      if (prior?.ambiguous && !part.tracking)
+        return { ...prior, digits: undefined, invalidDigits: true, asked: false }
+      return tracking ? { tracking, invalidDigits: true } : { tracking: false }
     }
     if (prior?.candidate && !prior.tracking && part.tracking && !part.order && !part.digits)
       return { ...prior, tracking: true, asked: false }
@@ -275,6 +344,7 @@ export class Verification {
         tracking,
         order: part.order,
         digits: part.digits ?? (part.order === prior.candidate ? prior.digits : undefined),
+        freshOrder: true,
       }
     }
     if (
@@ -296,22 +366,59 @@ export class Verification {
         return {
           ...part,
           order: part.order ?? prior.order,
+          freshOrder: !!part.order,
           digits:
             part.digits ??
             (prior.candidate && prior.candidate !== part.order ? undefined : prior.digits),
         }
       }
-      return part
+      return { ...part, freshOrder: !!part.order }
     }
     if (!part.order && !part.digits) return
+    if (
+      this.allowCancellation &&
+      !tracking &&
+      part.order &&
+      !['return', 'refund'].includes(classifyIntent(this.turn))
+    )
+      return { tracking: true, order: part.order, digits: part.digits, freshOrder: true }
     if (!tracking) return { tracking: false }
     if (part.order && prior?.order && part.order !== prior.order) return
-    return { tracking, order: part.order ?? prior?.order, digits: part.digits ?? prior?.digits }
+    return {
+      tracking,
+      order: part.order ?? prior?.order,
+      digits: part.digits ?? prior?.digits,
+      freshOrder: !!part.order,
+    }
   }
   private collect() {
     this.expire()
+    const prior = this.context
     const intent = classifyIntent(this.turn)
     const current = this.evaluate()
+    if (current?.freshOrder) {
+      this.expires = performance.now() + (this.allowCancellation ? idleMs : confirmationMs)
+      this.trace?.('exact identifier accepted · fresh verification deadline')
+    }
+    const retained = current ? { ...current, freshOrder: false } : undefined
+    if (
+      this.allowCancellation &&
+      prior?.tracking &&
+      prior.order &&
+      !prior.ambiguous &&
+      this.attempts < 3 &&
+      performance.now() < this.expires &&
+      (!this.hasText ||
+        foreignFragment(this.transcript) ||
+        /^(?:uh+|um+|hmm+|er+|ah+|oh+|okay|ok|wait|sorry|hello|hi|one second|just a second)[.!?,। ]*$/iu.test(
+          this.transcript,
+        ))
+    ) {
+      this.clearTurn()
+      this.transition('awaiting_suffix')
+      this.trace?.('noise or incomplete fragment preserved awaiting_suffix')
+      return { current: undefined, reason: 'incomplete' as Reason }
+    }
     if (!current) this.cancel = false
     else if (intent === 'cancellation' || intent === 'tracking')
       this.cancel = intent === 'cancellation'
@@ -326,9 +433,11 @@ export class Verification {
               ? 'intent'
               : !current.order
                 ? 'identifier'
-                : !current.digits
-                  ? 'suffix'
-                  : undefined
+                : current.invalidDigits
+                  ? 'suffix_length'
+                  : !current.digits
+                    ? 'suffix'
+                    : undefined
     const outcome = current?.ambiguous ? 'ambiguous' : current?.order ? 'exact' : 'absent'
     this.trace?.(
       'intent ' +
@@ -348,7 +457,7 @@ export class Verification {
       this.expires = Math.min(this.expires, performance.now() + confirmationMs)
       this.transition('clarify_identifier')
     } else if (current?.tracking && reason) {
-      this.context = current
+      this.context = retained
       this.transition(current.order ? 'awaiting_suffix' : 'awaiting_order')
     } else {
       this.expires = 0
@@ -390,7 +499,7 @@ export class Verification {
       return
     }
     const { reason } = this.collect()
-    if (!reason) this.reset()
+    if (!reason) this.reset('verified turn consumed')
   }
   authorize(name: unknown, args: unknown) {
     const { current, reason } = this.collect()
@@ -414,7 +523,10 @@ export class Verification {
     if (this.attempts >= 3) return reject('limit')
     // Clarification requests cannot query an order. Do not exhaust the
     // caller's budget before they have supplied a complete pair.
-    if (!reason) this.attempts++
+    if (!reason) {
+      this.attempts++
+      if (this.allowCancellation) this.lastOrder = current?.order
+    }
     if (reason) return reject(reason)
     const raw = argumentsSchema.safeParse(args)
     const parsed = raw.success
@@ -426,11 +538,22 @@ export class Verification {
   }
   complete(success: boolean) {
     this.rejection = success ? undefined : 'mismatch'
-    if (!success) {
-      this.context = { tracking: true }
-      this.expires = performance.now() + (this.allowCancellation ? idleMs : confirmationMs)
+    if (success) {
+      this.lastOrder = undefined
+      this.transition('verified')
+      this.trace?.('tool verified')
+      return
     }
-    this.transition(success ? 'verified' : 'verification_failed')
-    this.trace?.(success ? 'tool verified' : 'tool rejected · mismatch')
+    if (this.allowCancellation && this.lastOrder && this.attempts < 3) {
+      this.context = { tracking: true, order: this.lastOrder }
+      this.expires = performance.now() + idleMs
+      this.transition('awaiting_suffix')
+      this.trace?.('tool rejected · mismatch · awaiting_suffix · attempt ' + this.attempts + '/3')
+      return
+    }
+    this.context = { tracking: true }
+    this.expires = performance.now() + (this.allowCancellation ? idleMs : confirmationMs)
+    this.transition('verification_failed')
+    this.trace?.('tool rejected · mismatch')
   }
 }

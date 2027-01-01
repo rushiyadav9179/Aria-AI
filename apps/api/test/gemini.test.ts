@@ -1,4 +1,5 @@
 import { CallMemory } from '../src/voice/memory.js'
+import { replyLanguage } from '../src/voice/replies.js'
 import type { Request } from '../src/intelligence/store.js'
 vi.mock('../src/intelligence/store.js', async (original) => {
   const actual = await original<typeof import('../src/intelligence/store.js')>()
@@ -252,7 +253,7 @@ it.each([
 ] as const)('handles %s evidence at a tool deadline', async (mode) => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {
-    const { session, input, request, receive, result } = await timingSession()
+    const { session, input, request, receive, result, events } = await timingSession()
     if (mode !== 'missing')
       await input(
         'Track ORD-103. My phone digits are 1177.',
@@ -278,14 +279,11 @@ it.each([
     if (mode === 'missing') {
       await input('Track ORD-103 1177', true)
       await receive({ serverContent: { turnComplete: true } })
-      await request()
-      await vi.advanceTimersByTimeAsync(1000)
-      expect(result()).toEqual({
-        verified: false,
-        outcome: 'verification_incomplete',
-        error: 'Verification incomplete',
-        next: 'repeat_request',
-      })
+      await vi.waitFor(() =>
+        expect(
+          events.mock.calls.filter(([event]) => event.outcome === 'lookup_success'),
+        ).toHaveLength(1),
+      )
     }
     session.close()
   } finally {
@@ -558,6 +556,192 @@ it('waits for an initial late final transcript after tool-first delivery', async
     expect(result()).toBeUndefined()
     await input('मुझे अपना ऑर्डर ओ आर डी १०३ ट्रैक करना है। फोन नंबर ११७७', true)
     expect(result().outcome).toBe('lookup_success')
+    session.close()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('processes a valid transcript arriving after a missing-transcript lookup deadline', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+  try {
+    const { session, request, input, receive, events } = await timingSession('development')
+    await request()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(events.mock.calls.some(([event]) => event.outcome === 'verification_incomplete')).toBe(
+      true,
+    )
+
+    await input('Track ORD103 phone digits 1177', true)
+    await receive({ serverContent: { turnComplete: true } })
+
+    expect(events.mock.calls.filter(([event]) => event.outcome === 'lookup_success')).toHaveLength(
+      1,
+    )
+    session.close()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('preserves the order after five digits, asks for exactly four, then accepts a valid suffix', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+  try {
+    const { session, input, request, receive, events } = await timingSession('development')
+    await input('Track ORD103', true)
+    await receive({ serverContent: { turnComplete: true } })
+    await input('11773', true)
+    await request('11773')
+    await vi.advanceTimersByTimeAsync(500)
+    await receive({ serverContent: { turnComplete: true } })
+    expect(events.mock.calls.some(([event]) => event.outcome === 'verification_incomplete')).toBe(
+      true,
+    )
+    expect(
+      events.mock.calls.some(
+        ([event]) => event.type === 'notice' && /operation · deny/.test(event.message),
+      ),
+    ).toBe(true)
+    expect(
+      events.mock.calls.some(
+        ([event]) => event.speaker === 'aria' && /ठीक चार अंक/.test(event.text),
+      ),
+    ).toBe(true)
+
+    await input('1177', true)
+    await receive({ serverContent: { turnComplete: true } })
+    await vi.waitFor(() =>
+      expect(
+        events.mock.calls.filter(([event]) => event.outcome === 'lookup_success'),
+      ).toHaveLength(1),
+    )
+    session.close()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('preserves an order after incomplete suffix digits and accepts the corrected four digits', async () => {
+  const { session, input, request, receive, events } = await timingSession('development')
+  await input('Track ORD103', true)
+  await receive({ serverContent: { turnComplete: true } })
+  await input('11', true)
+  await request('0011')
+  await receive({ serverContent: { turnComplete: true } })
+  expect(events.mock.calls.some(([event]) => event.outcome === 'verification_incomplete')).toBe(
+    true,
+  )
+
+  await input('1177', true)
+  await receive({ serverContent: { turnComplete: true } })
+  await vi.waitFor(() =>
+    expect(events.mock.calls.filter(([event]) => event.outcome === 'lookup_success')).toHaveLength(
+      1,
+    ),
+  )
+  session.close()
+})
+
+it('accepts a split transcript after the lookup deadline', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+  try {
+    const { session, request, input, receive, events } = await timingSession('development')
+    await request()
+    await vi.advanceTimersByTimeAsync(1000)
+    await input('Track ORD103 phone digits ', false)
+    await input('1177', true)
+    await receive({ serverContent: { turnComplete: true } })
+    await vi.waitFor(() =>
+      expect(
+        events.mock.calls.filter(([event]) => event.outcome === 'lookup_success'),
+      ).toHaveLength(1),
+    )
+    session.close()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('accepts fresh evidence after an interruption following the lookup deadline', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+  try {
+    const { session, request, input, receive, events } = await timingSession('development')
+    await request()
+    await vi.advanceTimersByTimeAsync(1000)
+    await receive({ serverContent: { interrupted: true } })
+    await input('Track ORD103 phone digits 1177', true)
+    await receive({ serverContent: { turnComplete: true } })
+    await vi.waitFor(() =>
+      expect(
+        events.mock.calls.filter(([event]) => event.outcome === 'lookup_success'),
+      ).toHaveLength(1),
+    )
+    session.close()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('emits sanitized turn diagnostics and distinguishes a mock from a database query', async () => {
+  const { session, input, request, receive, events } = await timingSession('development')
+  await receive({ serverContent: { interimInputTranscription: { text: '11773' } } })
+  await input('Track ORD103 phone digits 1177', true)
+  await request()
+  await vi.waitFor(() =>
+    expect(events.mock.calls.filter(([event]) => event.outcome === 'lookup_success')).toHaveLength(
+      1,
+    ),
+  )
+  await receive({ serverContent: { turnComplete: true } })
+  const trace = events.mock.calls
+    .map(([event]) => event.message)
+    .filter((message) => typeof message === 'string' && message.startsWith('Verification'))
+    .join(' ')
+  expect(trace).toMatch(/turn 1 · correlation [a-f0-9-]{36}/)
+  expect(trace).toContain('transcript interim · digits 5 · evidence skipped')
+  expect(trace).toContain('transcript final · digits 7 · evidence accepted')
+  expect(trace).toContain('authorization ·')
+  expect(trace).toContain('executor operation · lookup')
+  expect(trace).toContain('verified-order repository query · not executed')
+  expect(trace).toContain('tool lookup_success')
+  expect(trace).toContain('order state · pending false · confirmed true')
+  expect(trace).toContain('reply source · local verification')
+  expect(trace).not.toMatch(/ORD-?103|1177|Track ORD|Processing|test-only/)
+  session.close()
+})
+
+it('does not revive cancellation consent from a transcript arriving after a deadline', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+  try {
+    const { session, input, request, receive, events } = await timingSession('development')
+    await input('Cancel ORD103 phone digits 1177', true)
+    await request()
+    await vi.waitFor(() =>
+      expect(events.mock.calls.some(([event]) => event.outcome === 'confirmation_required')).toBe(
+        true,
+      ),
+    )
+    await receive({
+      serverContent: {
+        outputTranscription: { text: 'Should I cancel order ORD-103?' },
+        turnComplete: true,
+      },
+    })
+    expect(events.mock.calls.some(([event]) => event.type === 'challenge')).toBe(true)
+    await receive({
+      toolCall: {
+        functionCalls: [{ id: 'late-cancel', name: 'cancel_order', args: { order_id: 'ORD-103' } }],
+      },
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    await input('Yes', true)
+    await receive({ serverContent: { turnComplete: true } })
+    expect(events.mock.calls.some(([event]) => event.outcome === 'cancelled')).toBe(false)
+    expect(
+      events.mock.calls.some(([event]) =>
+        event.message?.includes('late transcript invalidates authorization and consent'),
+      ),
+    ).toBe(true)
     session.close()
   } finally {
     vi.useRealTimers()
@@ -876,5 +1060,236 @@ it('presents a verified lookup before provider audio finishes and speaks the res
   })
   expect(spoken()).toHaveLength(1)
   expect(events.mock.calls.some(([e]) => Buffer.isBuffer(e))).toBe(false)
+  session.close()
+})
+
+it('accepts a standalone order ID, asks only for phone digits, and verifies on the next turn', async () => {
+  const { session, events, input, receive, request } = await timingSession('development', 'auto')
+  await input('My order is ORD103.', true)
+  await receive({
+    serverContent: {
+      outputTranscription: { text: 'Could you share the last four digits of your phone number?' },
+      turnComplete: true,
+    },
+  })
+  const firstReply = events.mock.calls
+    .filter(([e]) => e.speaker === 'aria')
+    .map(([e]) => e.text)
+    .at(-1)
+  expect(firstReply).toContain('last four digits')
+  expect(firstReply).not.toMatch(/repeat that/i)
+  await input('1177', true)
+  await request()
+  expect(events.mock.calls.some(([e]) => e.outcome === 'lookup_success')).toBe(true)
+  session.close()
+})
+
+it('streams ordinary conversation PCM immediately before turnComplete without duplicate audio', async () => {
+  const { session, events, input, receive } = await timingSession('development', 'auto')
+  await input('Do you offer free shipping?', true)
+  const pcm = Buffer.alloc(640, 3)
+  await receive({
+    serverContent: {
+      modelTurn: {
+        parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: pcm.toString('base64') } }],
+      },
+    },
+  })
+  expect(events.mock.calls.filter(([e]) => Buffer.isBuffer(e))).toHaveLength(1)
+  await receive({
+    serverContent: {
+      outputTranscription: { text: 'Shipping is free on orders of ₹499 and above.' },
+      turnComplete: true,
+    },
+  })
+  expect(events.mock.calls.filter(([e]) => Buffer.isBuffer(e))).toHaveLength(1)
+  expect(events).toHaveBeenCalledWith({
+    type: 'transcript',
+    speaker: 'aria',
+    partial: false,
+    text: 'Shipping is free on orders of ₹499 and above.',
+  })
+  session.close()
+})
+
+it('reports mismatched digits clearly, retains the order ID for retry, and enforces the 3-attempt limit', async () => {
+  const { session, events, input, receive, request } = await timingSession('development', 'auto')
+  const ariaLines = () =>
+    events.mock.calls.filter(([e]) => e.speaker === 'aria').map(([e]) => e.text)
+  await input('ORD103', true)
+  await receive({ serverContent: { turnComplete: true } })
+  expect(ariaLines().at(-1)).toContain('last four digits')
+
+  // Wrong digits 1234 -> clear mismatch reply, NOT "Could you repeat that?"
+  await input('1234', true)
+  await request('1234')
+  await receive({ serverContent: { turnComplete: true } })
+  expect(ariaLines().at(-1)).toBe("Those digits don't match. Please try again.")
+
+  // Retry with only the correct digits 1177 -> order ID ORD-103 was preserved
+  await input('1177', true)
+  await request('1177')
+  expect(events.mock.calls.some(([e]) => e.outcome === 'lookup_success')).toBe(true)
+  session.close()
+})
+
+it('enforces the verification attempt limit across repeated wrong digits on the retained order', async () => {
+  const { session, events, input, receive, request } = await timingSession('development', 'auto')
+  await input('ORD103', true)
+  await receive({ serverContent: { turnComplete: true } })
+  for (const digits of ['1234', '5678', '9999']) {
+    await input(digits, true)
+    await request(digits)
+    await receive({ serverContent: { turnComplete: true } })
+  }
+  await input('1177', true)
+  await request('1177')
+  await receive({ serverContent: { turnComplete: true } })
+  expect(events).toHaveBeenCalledWith({
+    type: 'feedback',
+    message: 'Verification limit reached. Start a new call to try again.',
+  })
+  expect(events.mock.calls.some(([e]) => e.outcome === 'lookup_success')).toBe(false)
+  session.close()
+})
+
+it('preserves ORD-103 and awaiting_suffix across barge-in and retries with digits alone without needing a provider tool call', async () => {
+  const { session, events, input, receive, request } = await timingSession('development', 'auto')
+  const ariaLines = () =>
+    events.mock.calls.filter(([e]) => e.speaker === 'aria').map(([e]) => e.text)
+  const traces = () =>
+    events.mock.calls
+      .filter(([e]) => e.type === 'notice' && e.message.startsWith('Verification'))
+      .map(([e]) => e.message)
+      .join('\n')
+
+  await input('ORD103', true)
+  await receive({ serverContent: { turnComplete: true } })
+  await input('1234', true)
+  await request('1234')
+  expect(ariaLines().at(-1)).toBe("Those digits don't match. Please try again.")
+
+  // Caller interrupts Aria while hearing mismatch reply and immediately gives correct digits
+  await receive({ serverContent: { interrupted: true } })
+  // Incomplete fragment does not consume an attempt
+  await input('11', false)
+  await receive({ serverContent: { turnComplete: true } })
+  // Digits alone, with NO Gemini tool call on the retry turn
+  await input('1177', true)
+  await receive({ serverContent: { turnComplete: true } })
+
+  expect(events.mock.calls.filter(([e]) => e.outcome === 'lookup_success')).toHaveLength(1)
+  expect(ariaLines().at(-1)).toContain('Processing')
+  expect(traces()).toContain('interrupt preserved awaiting_suffix')
+  expect(traces()).toContain('attempt 1/3')
+  expect(traces()).not.toMatch(/1234|1177|ORD-?103/)
+  session.close()
+})
+
+it('preserves ORD-103 and accepts retry digits arriving as a late transcript while consumed is true', async () => {
+  const { session, events, input, receive, request } = await timingSession('development', 'auto')
+  const ariaLines = () =>
+    events.mock.calls.filter(([e]) => e.speaker === 'aria').map(([e]) => e.text)
+  const traces = () =>
+    events.mock.calls
+      .filter(([e]) => e.type === 'notice' && e.message.startsWith('Verification'))
+      .map(([e]) => e.message)
+      .join('\n')
+
+  await input('ORD103', true)
+  await receive({ serverContent: { turnComplete: true } })
+  await input('1234', true)
+  await request('1234')
+  expect(ariaLines().at(-1)).toBe("Those digits don't match. Please try again.")
+
+  // No turnComplete yet; retry digits arrive directly while consumed === true
+  await input('1177', true)
+  await receive({ serverContent: { turnComplete: true } })
+
+  expect(events.mock.calls.filter(([e]) => e.outcome === 'lookup_success')).toHaveLength(1)
+  expect(ariaLines().at(-1)).toContain('Processing')
+  expect(traces()).toContain('late transcript started retry turn')
+  expect(traces()).not.toMatch(/1234|1177|ORD-?103/)
+  session.close()
+})
+
+it('switches auto language only on reliable evidence and keeps awaiting_suffix across filler or foreign noise', async () => {
+  expect(replyLanguage('अ', 'English')).toBe('English')
+  expect(replyLanguage('1234', 'English')).toBe('English')
+  expect(replyLanguage('hai', 'English')).toBe('English')
+  expect(replyLanguage('मेरा ऑर्डर ट्रैक करो', 'English')).toBe('Hindi')
+  expect(replyLanguage('mera order kahan hai', 'English')).toBe('Hinglish')
+  expect(replyLanguage('track my order', 'Hindi')).toBe('English')
+
+  const { session, events, input, receive, request } = await timingSession('development', 'auto')
+  await input('ORD103', true)
+  await receive({ serverContent: { turnComplete: true } })
+  await input('1234', true)
+  await request('1234')
+  await receive({ serverContent: { turnComplete: true } })
+  // Filler and foreign ASR noise should not drop ORD-103 or consume an attempt
+  await input('uh', true)
+  await receive({ serverContent: { turnComplete: true } })
+  await input('obrigado', true)
+  await receive({ serverContent: { turnComplete: true } })
+  await input('1177', true)
+  await receive({ serverContent: { turnComplete: true } })
+  expect(events.mock.calls.filter(([e]) => e.outcome === 'lookup_success')).toHaveLength(1)
+  session.close()
+})
+
+it('clarifies standalone QRD103 before asking for phone digits and verifies only after explicit confirmation', async () => {
+  const { session, events, input, receive } = await timingSession('development', 'auto')
+  const ariaLines = () =>
+    events.mock.calls.filter(([e]) => e.speaker === 'aria').map(([e]) => e.text)
+  await input('My order is QRD103.', true)
+  await receive({
+    serverContent: {
+      outputTranscription: { text: 'Did you mean ORD-103?' },
+      turnComplete: true,
+    },
+  })
+  expect(ariaLines().at(-1)).toBe('Did you mean ORD-103?')
+  expect(events.mock.calls.some(([e]) => e.type === 'identifier' && e.order === 'ORD-103')).toBe(
+    true,
+  )
+  await input('Yes', true)
+  await receive({ serverContent: { turnComplete: true } })
+  expect(ariaLines().at(-1)).toContain('last four digits')
+  expect(events.mock.calls.some(([e]) => e.outcome === 'lookup_success')).toBe(false)
+  await input('1177', true)
+  await receive({ serverContent: { turnComplete: true } })
+  expect(events.mock.calls.filter(([e]) => e.outcome === 'lookup_success')).toHaveLength(1)
+  session.close()
+})
+
+it('treats numeric-only order reference 103 as an ambiguous confirmation candidate', async () => {
+  const { session, events, input, receive } = await timingSession('development', 'auto')
+  await input('103', true)
+  await receive({ serverContent: { turnComplete: true } })
+  expect(events.mock.calls.some(([e]) => e.type === 'identifier' && e.order === 'ORD-103')).toBe(
+    true,
+  )
+  expect(events.mock.calls.some(([e]) => e.type === 'tool')).toBe(false)
+  session.close()
+})
+
+it('consistently reports lockout after 3 wrong attempts without asking for more credentials', async () => {
+  const { session, events, input, receive, request } = await timingSession('development', 'auto')
+  const ariaLines = () =>
+    events.mock.calls.filter(([e]) => e.speaker === 'aria').map(([e]) => e.text)
+  await input('ORD103', true)
+  await receive({ serverContent: { turnComplete: true } })
+  for (const digits of ['1234', '5678', '9999']) {
+    await input(digits, true)
+    await request(digits)
+    await receive({ serverContent: { turnComplete: true } })
+  }
+  await input('1177', true)
+  await receive({ serverContent: { turnComplete: true } })
+  expect(ariaLines().at(-1)).toBe(
+    'Verification limit reached. Please start a new call to try again.',
+  )
+  expect(events.mock.calls.some(([e]) => e.outcome === 'lookup_success')).toBe(false)
   session.close()
 })

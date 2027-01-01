@@ -8,11 +8,11 @@ Subject: AI Voice Agent Assignment - Rushikesh Shyam Yadav
 
 Hello Datastraw team,
 
-Aria is a multilingual voice support demo for Aura Skincare. The customer portal supports verified tracking, cancellation and simulated human handoff. The manager portal includes voice settings, redacted call history, analytics and a demo reset.
+Aria is a multilingual voice support demo for Aura Skincare built with React, Express, WebSockets, Gemini Live, and Neon PostgreSQL. It supports verified order tracking, two-step cancellation, simulated human handoff, and live voice controls. For Section 4, I selected **Option A — Manager dashboard** to track handled calls, resolution share, top reasons, and calls needing follow-up from PostgreSQL without extra AI calls.
 
-- Customer demo: [insert verified Vercel production URL]
-- Manager demo: [same origin]/manager
-- Source and setup: [insert published GitHub repository URL]
+- Customer demo: https://aria-ai-lyart.vercel.app
+- Manager demo: https://aria-ai-lyart.vercel.app/manager
+- Source and setup: https://github.com/rushiyadav9179/Aria-AI
 - LinkedIn: https://www.linkedin.com/in/rushikesh-yadav-b7353a24b
 
 For a quick test, track synthetic order ORD-103 with phone suffix 1177. I can share the manager code privately.
@@ -38,4 +38,4 @@ Rushikesh Yadav
 | Tools and memory                               | Perform the demo conversation above. Confirm ID clarification and cancellation use separate consent. Verify invalid credentials after success, persistent status and handoff history.             |
 | Voice controls                                 | Try both previews, speed 0.7×–1.3×, all three tones, language override, response length and manager instructions. Verify live vs next-call behavior and persistence.                              |
 | Manager security and records                   | Deny a wrong code, unlock with the private code, inspect redaction and confirm the analytics date filters. Reset the six fixtures with confirmation and verify that history and settings survive. |
-| Submission materials                           | Review README, DECISIONS.md and the real measurement notes. Replace the two missing links in the email, confirm LinkedIn, and share access privately.                                             |
+| Submission materials                           | Review README, DECISIONS.md and the real measurement notes. Open the supplied frontend, GitHub and LinkedIn links while signed out. Share manager access privately.                               |

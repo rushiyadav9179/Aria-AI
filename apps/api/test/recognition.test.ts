@@ -1,6 +1,6 @@
 import { MockTools } from './mock-tools.js'
-import { it, expect } from 'vitest'
-import { lookupName } from '../src/intelligence/tools.js'
+import { it, expect, vi } from 'vitest'
+import { lookupName, Verification } from '../src/intelligence/tools.js'
 import { classifyIntent, parseEvidence } from '../src/intelligence/evidence.js'
 
 const displayed = 'p o r d 1 0 3 my phone number digits are 1 1 7 7'
@@ -89,6 +89,97 @@ it.each(['1177', '1 1 7 7', 'One one seven seven', 'एक एक सात स�
     expect(t.state).toBe('verification_failed')
   },
 )
+it.each([
+  '1177',
+  '11 77',
+  '1,177',
+  'one one seven seven',
+  'double one double seven',
+  'um 1177',
+  'yes 1177',
+  'sorry, 1177',
+  'ek ek saat saat',
+  'एक एक सात सात',
+  'वन वन सेवन सेवन',
+])('extracts an exact four-digit credential from %s', (suffix) => {
+  expect(parseEvidence('Track ORD103 phone digits ' + suffix)).toMatchObject({
+    order: 'ORD-103',
+    digits: '1177',
+    tracking: true,
+  })
+})
+it.each(['11773', '11', '1177 8890'])(
+  'retains the confirmed order and rejects malformed suffix %s without consuming the next valid input',
+  (suffix) => {
+    const t = new MockTools()
+    say(t, 'Track ORD103')
+    t.input(suffix, true)
+    expect(t.invoke(lookupName, pair)).toEqual(denied)
+    expect(t.state).toBe('awaiting_suffix')
+    expect(t.reason).toBe('suffix_length')
+    t.endTurn()
+    t.input('1177', true)
+    expect(t.invoke(lookupName, pair)).toEqual(verified)
+  },
+)
+it('does not carry credentials from an ambiguous ID to a different exact order', () => {
+  const t = new MockTools()
+  say(t, 'Track ORT103 1177')
+  say(t, 'ORD104')
+  expect(t.state).toBe('awaiting_suffix')
+  t.input('1177', true)
+  expect(t.pair).toEqual({ order_id: 'ORD-104', phone_digits: '1177' })
+})
+it('retains the order after a wrong credential result and accepts the corrected suffix', () => {
+  const evidence = new Verification(undefined, true)
+  evidence.input('Track ORD103 9999', true)
+  expect(evidence.authorize(lookupName, { order_id: 'ORD-103', phone_digits: '9999' })).toEqual({
+    order_id: 'ORD-103',
+    phone_digits: '9999',
+  })
+  evidence.complete(false)
+  evidence.input('1177', true)
+  expect(evidence.pair).toEqual({ order_id: 'ORD-103', phone_digits: '1177' })
+})
+it('starts a fresh suffix deadline after an ambiguous ID is explicitly clarified', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+  try {
+    const evidence = new Verification(undefined, true)
+    evidence.input('Track ORT103', true)
+    evidence.endTurn('Did you mean ORD-103?')
+    evidence.input('ORD103', true)
+    evidence.endTurn()
+    vi.advanceTimersByTime(31_000)
+    evidence.input('1177', true)
+    expect(evidence.pair).toEqual({ order_id: 'ORD-103', phone_digits: '1177' })
+  } finally {
+    vi.useRealTimers()
+  }
+})
+it('does not renew the fresh suffix deadline when a malformed credential arrives', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+  try {
+    const evidence = new Verification(undefined, true)
+    evidence.input('Track ORD103', true)
+    evidence.endTurn()
+    vi.advanceTimersByTime(110_000)
+    evidence.input('11773', true)
+    evidence.endTurn()
+    vi.advanceTimersByTime(11_000)
+    evidence.input('1177', true)
+    expect(evidence.pair).toBeUndefined()
+    expect(evidence.state).toBe('intent_unknown')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+it('marks a tracking ambiguity as pending but never as verified order state', () => {
+  const evidence = new Verification(undefined, true)
+  evidence.input('Track ORT103', true)
+  evidence.endTurn()
+  expect(evidence.hasPendingOrder).toBe(true)
+  expect(evidence.pair).toBeUndefined()
+})
 it('keeps four-digit order numbers separate from phone evidence', () => {
   expect(parseEvidence('Track ORD-1177')).toEqual({
     tracking: true,

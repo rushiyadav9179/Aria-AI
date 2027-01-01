@@ -101,3 +101,40 @@ it('checks manager access before loading settings and requires confirmation befo
   await screen.findByText('Six demo orders restored.')
   expect(api.mock.calls.filter(([url]) => url.endsWith('/reset'))).toHaveLength(1)
 })
+
+it('requires a manager code and confirmation at the public sample orders reset', async () => {
+  const api = vi.fn(async (url: string, init?: RequestInit) =>
+    url.endsWith('/reset')
+      ? Response.json(
+          new Headers(init?.headers).get('Authorization') === 'Bearer test-only-access'
+            ? { ok: true }
+            : { ok: false, error: { message: 'Manager access code required.' } },
+          {
+            status:
+              new Headers(init?.headers).get('Authorization') === 'Bearer test-only-access'
+                ? 200
+                : 401,
+          },
+        )
+      : healthy(),
+  )
+  vi.stubGlobal('fetch', api)
+  render(<App />)
+  fireEvent.click(screen.getByText('Sample orders'))
+  const reset = screen.getByRole('button', { name: 'Reset demo data' }) as HTMLButtonElement
+  expect(reset.closest('details')?.querySelector('table')).toBeTruthy()
+  expect(reset.disabled).toBe(true)
+  const code = screen.getByLabelText('Manager access code for reset')
+  fireEvent.change(code, { target: { value: 'wrong-code' } })
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+  fireEvent.click(reset)
+  expect(api.mock.calls.filter(([url]) => url.endsWith('/reset'))).toHaveLength(0)
+  confirm.mockReturnValue(true)
+  fireEvent.click(reset)
+  await screen.findByText('Manager access code required.')
+  fireEvent.change(code, { target: { value: 'test-only-access' } })
+  fireEvent.click(reset)
+  await screen.findByText('Six demo orders restored.')
+  expect(location.pathname).toBe('/')
+  expect(reset.disabled).toBe(true)
+})

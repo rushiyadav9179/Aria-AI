@@ -15,7 +15,9 @@ import { Detector } from './detection'
 import { Silence } from './silence'
 import { Transcript } from './transcript'
 
-export type Line = { speaker: 'customer' | 'aria'; text: string }
+type ReplyTiming = { index?: number; ms?: number }
+
+export type Line = { speaker: 'customer' | 'aria'; text: string; latencyMs?: number }
 export interface View {
   connection: VoiceConnectionStatus
   call: CallStatus
@@ -111,8 +113,19 @@ export class VoiceSession {
   private publish() {
     if (!this.closed) this.update({ ...this.view, metrics: { ...this.view.metrics } })
   }
+  private reply: ReplyTiming = {}
+  private playing?: ReplyTiming
   private log(message: string) {
     this.view.events = [...this.view.events.slice(-49), message]
+  }
+  private attachLatency(reply: ReplyTiming, ms: number) {
+    if (!Number.isFinite(ms) || ms < 0) return
+    reply.ms = Math.round(ms)
+    const idx = reply.index
+    if (idx === undefined || this.view.lines[idx]?.speaker !== 'aria') return
+    const lines = this.view.lines.slice()
+    lines[idx] = { ...lines[idx]!, latencyMs: Math.round(ms) }
+    this.view.lines = lines
   }
   async start(preview: boolean, language?: VoiceSettings['language']) {
     this.startedAt = performance.now()
@@ -220,7 +233,7 @@ export class VoiceSession {
             ? this.earlyText - detected.onset
             : null
         this.earlyText = undefined
-        v.metrics.total = v.metrics.provider = v.metrics.buffer = null
+        v.metrics.provider = v.metrics.buffer = null
       }
       this.endAt = undefined
       if (this.pending) {
@@ -251,11 +264,13 @@ export class VoiceSession {
     if (data instanceof ArrayBuffer) {
       if (this.drop) return
       if (data.byteLength % 2 !== 0) return this.close('Invalid playback frame.')
+      this.silence.stop()
       if (this.complete) {
         this.clear()
         this.complete = false
       }
       if (!this.pending) this.silence.activity()
+      this.playing = this.reply
       this.arrival ??= now
       this.pending = true
       if (v.preview) this.clip.push(data.slice(0))
@@ -327,10 +342,34 @@ export class VoiceSession {
         }
         const { speaker, text, partial } = event
         this.silence.activity(partial ? '' : text)
+        const reply = this.reply
         if (event.localVoice && speaker === 'aria') {
+          if (this.pending) {
+            this.clear()
+            this.drop = !this.complete
+            this.log('Authoritative reply cleared queued audio')
+          }
+          const endAt = this.endAt
           this.onset = this.endAt = undefined
-          if (!this.silence.speak(text, event.localVoice, this.settings.speed))
-            this.log('Order response · text only (no local voice available)')
+          const spoken = this.silence.speak(
+            text,
+            event.localVoice,
+            this.settings.speed,
+            false,
+            endAt == null
+              ? undefined
+              : () => {
+                  if (this.closed) return
+                  const elapsed = performance.now() - endAt
+                  if (elapsed >= 0) {
+                    this.attachLatency(reply, elapsed)
+                    this.view.metrics.total = elapsed
+                    this.view.samples = [...this.view.samples, Math.round(elapsed)]
+                    this.publish()
+                  }
+                },
+          )
+          if (!spoken) this.log('Order response · text only (no local voice available)')
           if (v.feedback?.startsWith('Could not verify')) v.feedback = text
         }
         if (this.onset != null && v.metrics.firstText === null)
@@ -338,11 +377,18 @@ export class VoiceSession {
         if (this.onset == null && speaker === 'customer') this.earlyText ??= now
         const row = (this.rows[speaker] ??= { words: new Transcript(), index: v.lines.length })
         const lines = v.lines.slice()
-        lines[row.index] = { speaker, text: row.words.add(text, partial) }
+        if (speaker === 'aria') reply.index = row.index
+        lines[row.index] = {
+          speaker,
+          text: row.words.add(text, partial),
+          ...(speaker === 'aria' && reply.ms !== undefined ? { latencyMs: reply.ms } : {}),
+        }
         v.lines = lines
         break
       }
       case 'interrupt':
+        this.playing = undefined
+        this.reply = {}
         this.silence.stop()
         v.challenge = undefined
         v.feedback = undefined
@@ -358,6 +404,7 @@ export class VoiceSession {
         if (this.pending) this.audio.flush()
         break
       case 'done':
+        this.reply = {}
         if (v.preview && this.clip.length && this.pending) clips.set(this.settings.voice, this.clip)
         this.earlyText = undefined
         this.rows = {}
@@ -429,7 +476,9 @@ export class VoiceSession {
       v.call = 'speaking'
       v.queued = queued
       v.metrics.buffer = this.arrival == null ? null : at - this.arrival
-      v.metrics.total = this.endAt == null ? null : at - this.endAt
+      v.metrics.total = this.endAt == null || at < this.endAt ? null : at - this.endAt
+      if (this.playing && v.metrics.total !== null)
+        this.attachLatency(this.playing, v.metrics.total)
       if (v.metrics.total !== null) v.samples = [...v.samples, Math.round(v.metrics.total)]
       else if (!v.preview)
         this.log(

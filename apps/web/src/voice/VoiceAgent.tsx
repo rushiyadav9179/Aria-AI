@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { languageSchema, voiceSettingsSchema } from '@aria/shared'
 import { useEffect, useRef, type MouseEventHandler } from 'react'
 import {
@@ -30,9 +31,11 @@ const ms = (n: number | null) => (n == null ? '—' : Math.round(n) + ' ms')
 export function VoiceAgent({
   manager,
   busy,
+  reset,
   openRecord,
   openManager,
 }: {
+  reset?: ReactNode
   manager: ReturnType<typeof useVoice>
   busy: boolean
   openRecord: (id: string) => void
@@ -159,10 +162,17 @@ export function VoiceAgent({
                 <p>{connected ? 'Waiting for speech…' : 'Your conversation will appear here.'}</p>
               </div>
             ) : (
-              v.lines.map(({ speaker, text }, i) => (
+              v.lines.map(({ speaker, text, latencyMs }, i) => (
                 <div key={i} className={'line ' + speaker}>
                   <strong>{speaker === 'aria' ? 'Aria' : 'You'}</strong>
                   <p>{text}</p>
+                  {speaker === 'aria' && (
+                    <small>
+                      {latencyMs === undefined
+                        ? 'Response time unavailable'
+                        : `Response time · ${latencyMs} ms`}
+                    </small>
+                  )}
                 </div>
               ))
             )}
@@ -340,6 +350,7 @@ export function VoiceAgent({
             ))}
           </tbody>
         </table>
+        {reset}
       </details>
       <p className="privacy">
         Calls send audio to Gemini. Use demo details only. Call history stores masked transcripts.

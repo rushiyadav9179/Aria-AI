@@ -147,6 +147,7 @@ export function App() {
       <main className={'wrap ' + (page ? 'management' : 'customer')} id="content" tabIndex={-1}>
         {!page ? (
           <VoiceAgent
+            reset={<DemoReset api={api} busy={busy} needsCode={!unlocked} />}
             manager={manager}
             busy={busy}
             openManager={follow}

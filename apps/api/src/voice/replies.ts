@@ -6,13 +6,28 @@ import { declines } from '../intelligence/executor.js'
 import { policies } from '../intelligence/policies.js'
 import { foreignFragment, policyQuestion } from '../intelligence/tools.js'
 
-// Select only from fixed replies. Never narrate provider text, arguments or raw database fields.
+// Switch language in auto mode only on reliable evidence, never isolated digits, noise or single artifacts.
 export function replyLanguage(text: string, previous: SupportedLanguage): SupportedLanguage {
-  if (/[\u0900-\u0963]/u.test(text)) return 'Hindi'
-  if (/\b(?:mera|mujhe|karo|kar|hai|hain|haan|batao|chahiye)\b/i.test(text)) return 'Hinglish'
-  return /\b(?:my|please|yes|want|track|cancel|need|phone|order|human|agent)\b/i.test(text)
-    ? 'English'
-    : previous
+  const value = text.trim()
+  if (!value || /^[\p{N}\s.,!?।-]+$/u.test(value)) return previous
+  const devanagariWords = value.match(/[\u0905-\u0939\u0958-\u095f]{2,}/gu)?.length ?? 0
+  if (devanagariWords >= 2) return 'Hindi'
+  if (
+    /\b(?:mera|mujhe|aapka|karo|karna|chahiye|batao|bataiye|nahi|nahin|haan|kitne|kaise|kahan|kya)\b/i.test(
+      value,
+    )
+  ) {
+    const hinglishMarkers =
+      value.match(
+        /\b(?:mera|mere|mujhe|aapka|karo|karna|kar|hai|hain|haan|nahi|nahin|kya|kitne|kaise|kahan|batao|bataiye|chahiye|mein|me|se|ke|ko|ka|order|delivery|return|cancel|cod)\b/gi,
+      )?.length ?? 0
+    if (hinglishMarkers >= 2) return 'Hinglish'
+  }
+  const englishMarkers =
+    value.match(
+      /\b(?:my|your|the|is|are|please|want|would|like|track|cancel|need|phone|number|digits|order|human|agent|how|what|when|where|can|could|does|do|delivery|shipping|return|refund)\b/gi,
+    )?.length ?? 0
+  return englishMarkers >= 2 ? 'English' : previous
 }
 
 export function reply(
@@ -28,11 +43,17 @@ export function reply(
   const candidate = result?.candidate ?? part?.candidate
   const text = evidence.transcript
   const repeat = line('Could you repeat that?', 'फिर से कहेंगे?', 'Please phir se bolenge?')
-  if (result?.next === 'stop_verification')
+  if (
+    result?.next === 'stop_verification' ||
+    (evidence.locked &&
+      !policyQuestion(text) &&
+      (result?.outcome === 'verification_incomplete' ||
+        /\p{N}{4}|\b(?:ord|ort|qrd|oid|rd|phone|digits?|track|status)\b/iu.test(text)))
+  )
     return line(
-      'Please start a new call to try again.',
-      'कृपया नई कॉल करें।',
-      'Please nayi call karein.',
+      'Verification limit reached. Please start a new call to try again.',
+      'पुष्टि की सीमा पूरी हो गई है। कृपया नई कॉल शुरू करें।',
+      'Verification limit poori ho gayi hai. Please nayi call start karein.',
     )
   if (result?.outcome === 'handoff_recorded')
     return line(
@@ -85,9 +106,9 @@ export function reply(
   }
   if (result?.outcome === 'verification_failed')
     return line(
-      'Verification failed. Please check both details.',
-      'पुष्टि नहीं हुई। दोनों जानकारी जाँच लें।',
-      'Verification nahi hua. Dono details check karein.',
+      "Those digits don't match. Please try again.",
+      'पुष्टि नहीं हुई। वे अंक मेल नहीं खाते, कृपया फिर से कोशिश करें।',
+      'Yeh digits match nahi hue. Please phir se try karein.',
     )
   if (result && !['verification_incomplete', 'invalid_arguments'].includes(result.outcome))
     return line(
@@ -100,6 +121,12 @@ export function reply(
       'Did you mean ' + candidate + '?',
       'क्या आपका ऑर्डर ' + candidate + ' है?',
       'Kya aapka order ' + candidate + ' hai?',
+    )
+  if (result?.next === 'ask_exact_four')
+    return line(
+      'Please provide exactly four digits from your phone number.',
+      'कृपया अपने फ़ोन नंबर के ठीक चार अंक बताएं।',
+      'Phone number ke bilkul chaar digits batayein.',
     )
   if (result?.next === 'ask_last_four' || part?.order)
     return line(
@@ -140,14 +167,27 @@ export function reply(
     return repeat
 }
 
-// PCM and captions arrive independently. Uncaptioned and business replies must never be streamed speculatively.
+// PCM and captions arrive independently. Block unverified business claims and outcomes.
 export function generalReply(text: string) {
   return (
     !!text.trim() &&
-    !/credential|order id|order number|verif|validat|confirm|success|approved|authenticated|identit|match|cancel|hand.?off|hand.?over|transfer|escalat|connect|forward|agent|representative|human|support team|card|\bord[- ]?\d|processing|shipped|delivered|your order (?:is|has|was)|phone|digits|done|completed|ho gaya|ho gya|kar diya|kar dia|safal|पुष्टि|वैरि|वेरि|सत्याप|रद्द|कैंस|सफल|एजेंट|हैंड|ट्रांसफर|ट्रान्सफर|जोड़|भेज|हो ग|कर द|प्रोसेस|फ़?ोन|अंक/iu.test(
+    !/credential|verif|validat|approved|authenticated|identit|cancel(?:led|ed|ing)?|hand.?off|hand.?over|transfer(?:red|ring)?|escalat|\bord[- ]?\d|processing|shipped|delivered|your order (?:is|has|was)|ho gaya|ho gya|kar diya|kar dia|safal|पुष्टि|वैरि|वेरि|सत्याप|रद्द|कैंस|सफल|हैंड|ट्रांसफर|ट्रान्सफर|हो ग|कर द|प्रोसेस/iu.test(
       text,
     )
   )
+}
+
+// Allow immediate PCM streaming only when the customer turn cannot trigger a protected action.
+export function streamableTurn(text: string) {
+  const value = text.trim()
+  if (!value) return false
+  if (
+    /credential|\b(?:ord|ort|oid|rd|pord)\b|\p{N}{4}|\b(?:phone|mobile|digits?|track|tracking|status|cancel|cancellation|human|person|agent|representative|executive|supervisor|transfer|handoff|damaged|broken|defective|leaking|refund|exchange|warranty)\b|ऑर्डर|ट्रैक|स्टेटस|फोन|फ़ोन|अंक|रद्द|कैंसल|कैंसिल|इंसान|एजेंट|ह्यूमन|टूट|खराब|रिफंड/iu.test(
+      value,
+    )
+  )
+    return false
+  return true
 }
 
 export function policyFallback(text: string, language: SupportedLanguage) {

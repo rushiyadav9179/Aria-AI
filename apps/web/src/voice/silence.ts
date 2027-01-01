@@ -29,9 +29,9 @@ export class Silence {
   stop() {
     this.deadline = Infinity
     if (this.speech) {
-      this.speech.onend = this.speech.onerror = null
+      this.speech.onend = this.speech.onerror = this.speech.onstart = null
       this.speech = undefined
-      window.speechSynthesis.cancel()
+      window.speechSynthesis?.cancel()
     }
   }
   tick(language: VoiceSettings['language']) {
@@ -46,25 +46,41 @@ export class Silence {
     this.speak(text, lang, 1, closing)
     this.announce(text, !!this.speech, lang, closing)
   }
-  speak(text: string, lang: SupportedLanguage, rate: number, closing = false) {
+  speak(
+    text: string,
+    lang: SupportedLanguage,
+    rate: number,
+    closing = false,
+    onStart?: () => void,
+  ) {
     const engine = window.speechSynthesis
     try {
-      const voice = engine
-        ?.getVoices()
-        .find(
-          (v) =>
-            v.localService && v.lang.toLowerCase().startsWith(lang === 'English' ? 'en' : 'hi'),
-        )
-      if (
-        voice &&
-        !engine.speaking &&
-        !engine.pending &&
-        typeof SpeechSynthesisUtterance !== 'undefined'
-      ) {
+      const voices = engine?.getVoices() ?? []
+      const prefixes =
+        lang === 'English' ? ['en'] : lang === 'Hindi' ? ['hi'] : ['en-in', 'hi-in', 'en', 'hi']
+      const find = (localOnly: boolean) =>
+        prefixes
+          .map((prefix) =>
+            voices.find(
+              (v) => (!localOnly || v.localService) && v.lang.toLowerCase().startsWith(prefix),
+            ),
+          )
+          .find(Boolean)
+      const voice = find(true) ?? find(false) ?? voices[0]
+      if (voice && typeof SpeechSynthesisUtterance !== 'undefined') {
+        if (engine.speaking || engine.pending) {
+          if (this.speech) {
+            this.speech.onend = this.speech.onerror = this.speech.onstart = null
+            this.speech = undefined
+          }
+          engine.cancel()
+        }
+        if (engine.paused) engine.resume?.()
         const line = new SpeechSynthesisUtterance(text)
         line.rate = rate
         line.voice = voice
         line.lang = voice.lang
+        if (onStart) line.onstart = () => onStart()
         line.onend = () => {
           if (this.speech !== line) return
           this.speech = undefined

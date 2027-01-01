@@ -171,6 +171,27 @@ it.each([
   expect(result.verified).toBe(false)
   expect(result).not.toHaveProperty('status')
 })
+it('denies a five-digit suffix without querying orders and accepts a corrected four-digit suffix', async () => {
+  const { session, query } = setup()
+  session.input('Track ORD103', true)
+  session.endTurn()
+  session.input('11773', true)
+  const invalid = await session.execute({
+    ...lookup,
+    args: { ...pair, phone_digits: '11773' },
+  })
+  expect(invalid.result).toMatchObject({
+    outcome: 'verification_incomplete',
+    next: 'ask_exact_four',
+  })
+  expect(query.mock.calls.some(([sql]) => sql.includes('JOIN customers'))).toBe(false)
+
+  session.endTurn()
+  session.input('1177', true)
+  expect((await session.execute({ ...lookup, id: 'corrected' })).result.outcome).toBe(
+    'lookup_success',
+  )
+})
 it.each([
   { ...pair, order_id: "ORD-103' OR TRUE --" },
   { ...pair, phone_digits: 1177 },
@@ -201,6 +222,22 @@ it('audits success and failures without credential values or nested data', async
     expect(event[6]).toEqual(expect.any(Number))
     expect(JSON.stringify(event.slice(2))).not.toMatch(/9999|1177|ORD-103|Synthetic Caller/)
   }
+})
+it('traces whether the verified-order repository query actually found a row', async () => {
+  const { store } = setup()
+  const trace: string[] = []
+  const session = new ToolSession(store, (message) => trace.push(message))
+  session.input('Track ORD103 phone digits 1177', true)
+  expect((await session.execute(lookup)).result.outcome).toBe('lookup_success')
+  session.endTurn()
+  session.input('Track ORD103 phone digits 9999', true)
+  expect(
+    (await session.execute({ ...lookup, id: 'mismatch', args: { ...pair, phone_digits: '9999' } }))
+      .result.outcome,
+  ).toBe('verification_failed')
+  expect(trace.join(' ')).toMatch(/verified-order repository query · found true · \d+ ms/)
+  expect(trace.join(' ')).toMatch(/verified-order repository query · found false · \d+ ms/)
+  expect(trace.join(' ')).not.toMatch(/ORD-103|1177|9999|Processing/)
 })
 it.each([
   ['requested', 'I need a human'],
